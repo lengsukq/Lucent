@@ -208,7 +208,7 @@ extension AppViewModel {
         runtime.snapshotSaveTask = Task { [weak self] in
             _ = await previous?.value
             if !immediate {
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled, let self, self.runtime.snapshotSaveToken == token else { return }
             }
             let saved = await Task.detached(priority: .utility) {

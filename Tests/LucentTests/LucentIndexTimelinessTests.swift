@@ -254,6 +254,42 @@ struct LucentIndexTimelinessTests {
         }
         #expect(flushedStep != nil && (flushedStep ?? 99) < 10)
     }
+
+    @Test("Cold reconcile skips slow roots and defaultSkippedFolders ignores .noindex/SDKExplicitPrecompiledModules")
+    func coldReconcileSkipsSlowRootsAndNoindexBuildCaches() async throws {
+        let fastRoot = try makeTempRoot("fast-root")
+        let slowRoot = try makeTempRoot("slow-root")
+        defer {
+            try? FileManager.default.removeItem(at: fastRoot)
+            try? FileManager.default.removeItem(at: slowRoot)
+        }
+        let fm = FileManager.default
+        let fastDir = fastRoot.appendingPathComponent("Docs", isDirectory: true)
+        let slowDir = slowRoot.appendingPathComponent("Archive", isDirectory: true)
+        let noindexDir = fastRoot.appendingPathComponent("Intermediates.noindex/App.build", isDirectory: true)
+        for dir in [fastDir, slowDir, noindexDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Data("fast1".utf8).write(to: fastDir.appendingPathComponent("fast_initial.txt"))
+        try Data("slow1".utf8).write(to: slowDir.appendingPathComponent("slow_initial.txt"))
+        try Data("obj".utf8).write(to: noindexDir.appendingPathComponent("ignored_intermediate.o"))
+
+        let initial = try EverythingIndex.build(rootURLs: [fastRoot, slowRoot], maxNodes: 2_000)
+        #expect(initial.search(queryText: "ignored_intermediate.o").isEmpty)
+        #expect(DirectoryEntryEnumerator.shouldIgnoreDirectoryPath(noindexDir.path, relativeTo: fastRoot.path))
+
+        try await Task.sleep(for: .milliseconds(50))
+        try Data("fast2".utf8).write(to: fastDir.appendingPathComponent("fast_added_after_snapshot.txt"))
+        try Data("slow2".utf8).write(to: slowDir.appendingPathComponent("slow_added_after_snapshot.txt"))
+
+        let reconciled = initial.reconcilingFilesystemChangesSinceSnapshot(
+            safetyMarginSeconds: 0,
+            skippedRootPaths: [slowRoot.path]
+        )
+        #expect(reconciled.search(queryText: "fast_added_after_snapshot.txt").count == 1)
+        #expect(reconciled.search(queryText: "slow_added_after_snapshot.txt").isEmpty)
+        #expect(reconciled.search(queryText: "slow_initial.txt").count == 1)
+    }
 }
 
 private final class TimelinessDirRecorder: @unchecked Sendable {

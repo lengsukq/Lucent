@@ -18,6 +18,7 @@ public enum DirectoryEntryEnumerator {
 
     public static let defaultSkippedFolders: Set<String> = [
         "Library", "node_modules", ".git", ".build", "DerivedData", "Caches",
+        "Intermediates.noindex", "Index.noindex", "ModuleCache.noindex", "SDKExplicitPrecompiledModules",
         ".Spotlight-V100", ".Trashes", "$RECYCLE.BIN", "System Volume Information",
         ".fseventsd", ".TemporaryItems", ".venv", "venv", "__pycache__", "Pods",
         ".gradle", ".cargo", ".rustup", ".npm",

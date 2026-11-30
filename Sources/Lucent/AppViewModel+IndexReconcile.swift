@@ -37,13 +37,29 @@ extension AppViewModel {
         )
     }
 
+    func slowOrRemoteRootPaths(for index: EverythingIndex) -> Set<String> {
+        let vols = cachedVolumes.sorted { $0.mountPath.count > $1.mountPath.count }
+        var skipped = Set<String>()
+        for root in index.rootURLs {
+            let path = root.standardizedFileURL.path
+            let summary = vols.first(where: {
+                path == $0.mountPath || path.hasPrefix($0.mountPath == "/" ? "/" : $0.mountPath + "/")
+            }) ?? VolumeInspector.inspect(url: root)
+            if let summary, VolumeInspector.isSlowOrRemoteVolume(summary) {
+                skipped.insert(path)
+            }
+        }
+        return skipped
+    }
+
     func runSerializedReconcile(
         baseIndex: EverythingIndex,
         scopeKey: String,
         dirtyDirs: Set<String>,
         recursiveDirs: Set<String>,
         fullMtimeScan: Bool,
-        excludedPaths: Set<String>
+        excludedPaths: Set<String>,
+        priority: TaskPriority = .userInitiated
     ) async {
         runtime.fsEventApplyToken = UUID()
         runtime.fsEventApplyTask?.cancel()
@@ -62,14 +78,16 @@ extension AppViewModel {
             }
         }
 
+        let skippedSlowRoots = fullMtimeScan ? slowOrRemoteRootPaths(for: baseIndex) : []
         let maxNodes = max(700_000, baseIndex.nodes.count + 50_000)
-        let synced = await Task.detached(priority: .userInitiated) {
+        let synced = await Task.detached(priority: priority) {
             fullMtimeScan
                 ? baseIndex.reconcilingFilesystemChangesSinceSnapshot(
                     additionalDirtyDirs: mergedDirty,
                     recursiveSubtreeDirs: mergedRec,
                     maxNodes: maxNodes,
-                    excludedPaths: excludedPaths
+                    excludedPaths: excludedPaths,
+                    skippedRootPaths: skippedSlowRoots
                   )
                 : baseIndex.applyingFSEventDirectories(
                     mergedDirty,
@@ -105,7 +123,8 @@ extension AppViewModel {
                 dirtyDirs: [],
                 recursiveDirs: [],
                 fullMtimeScan: true,
-                excludedPaths: excludedPaths
+                excludedPaths: excludedPaths,
+                priority: .utility
             )
             return
         }
@@ -113,6 +132,9 @@ extension AppViewModel {
     }
 
     func handleSystemDidWakeForIndex() {
+        let now = Date()
+        guard now.timeIntervalSince(runtime.lastWakeReconcileAt) >= 60 else { return }
+        runtime.lastWakeReconcileAt = now
         runtime.reconciledColdScopeKeys.removeAll()
         guard let current = everythingIndex,
               let scopeKey = runtime.activeIndexScopeKey ?? runtime.watchedIndexScopeKey,
@@ -126,10 +148,14 @@ extension AppViewModel {
         let token = UUID()
         runtime.everythingIndexTaskToken = token
         runtime.everythingIndexTask = Task { [weak self] in
-            guard let self else { return }
+            // Delay briefly after wake so macOS mount/disk wake I/O settles first.
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, self.runtime.everythingIndexTaskToken == token else { return }
+            let latest = self.everythingIndex ?? current
             await self.runSerializedReconcile(
-                baseIndex: current, scopeKey: scopeKey,
-                dirtyDirs: [], recursiveDirs: [], fullMtimeScan: true, excludedPaths: excluded
+                baseIndex: latest, scopeKey: scopeKey,
+                dirtyDirs: [], recursiveDirs: [], fullMtimeScan: true, excludedPaths: excluded,
+                priority: .utility
             )
         }
     }

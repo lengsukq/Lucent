@@ -8,9 +8,21 @@ public extension EverythingIndex {
     }
 
     func modifiedDirectoriesSinceSnapshot(
-        safetyMarginSeconds: TimeInterval = 2.0
+        safetyMarginSeconds: TimeInterval = 2.0,
+        skippedRootPaths: Set<String> = []
     ) -> (changed: Set<String>, recursive: Set<String>) {
         guard !rootPaths.isEmpty else { return ([], []) }
+        let normalizedSkipped: Set<String> = Set(skippedRootPaths.map { path in
+            path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        })
+        var skippedRootIndices = Set<Int>()
+        for (idx, rootPath) in rootPaths.enumerated() {
+            let clean = rootPath.count > 1 && rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath
+            if normalizedSkipped.contains(clean) {
+                skippedRootIndices.insert(idx)
+            }
+        }
+
         let cutoff = builtAt.timeIntervalSince1970 - safetyMarginSeconds
         var changed = Set<String>()
         var recursive = Set<String>()
@@ -35,13 +47,15 @@ public extension EverythingIndex {
             }
         }
 
-        for rootPath in rootPaths { inspectDirectory(path: rootPath, fallbackParent: nil, isRoot: true) }
+        for (idx, rootPath) in rootPaths.enumerated() where !skippedRootIndices.contains(idx) {
+            inspectDirectory(path: rootPath, fallbackParent: nil, isRoot: true)
+        }
 
         var dirPaths: [Int32: String] = [:]
         dirPaths.reserveCapacity(min(nodes.count / 6 + 16, 32_768))
         for (idx, node) in nodes.enumerated() where node.isDirectory {
             let rootIdx = Int(node.rootIndex)
-            guard rootIdx >= 0, rootIdx < rootPaths.count else { continue }
+            guard rootIdx >= 0, rootIdx < rootPaths.count, !skippedRootIndices.contains(rootIdx) else { continue }
             let parentPath = (node.parentID >= 0 ? dirPaths[node.parentID] : nil) ?? rootPaths[rootIdx]
             let fullPath = parentPath == "/" ? "/\(node.name)" : "\(parentPath)/\(node.name)"
             dirPaths[Int32(idx)] = fullPath
@@ -55,11 +69,15 @@ public extension EverythingIndex {
         recursiveSubtreeDirs: Set<String> = [],
         maxNodes: Int = 700_000,
         excludedPaths: Set<String> = [],
-        safetyMarginSeconds: TimeInterval = 2.0
+        safetyMarginSeconds: TimeInterval = 2.0,
+        skippedRootPaths: Set<String> = []
     ) -> EverythingIndex {
         let scanStartedAt = Date()
         let baselineEventId = EverythingFSEventWatcher.currentEventId()
-        let detected = modifiedDirectoriesSinceSnapshot(safetyMarginSeconds: safetyMarginSeconds)
+        let detected = modifiedDirectoriesSinceSnapshot(
+            safetyMarginSeconds: safetyMarginSeconds,
+            skippedRootPaths: skippedRootPaths
+        )
         var stale = detected.changed
         if !additionalDirtyDirs.isEmpty { stale.formUnion(additionalDirtyDirs) }
         let recDirs = detected.recursive.union(recursiveSubtreeDirs)

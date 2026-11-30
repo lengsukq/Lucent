@@ -95,6 +95,7 @@ final class OverlayAndIndexRuntimeState {
     var reconcileToken = UUID()
     var isReconcilingIndex: Bool = false
     var needsWakeReconcile: Bool = false
+    var lastWakeReconcileAt: Date = .distantPast
     var pendingFSEventDirs: Set<String> = []
     var pendingRecursiveFSEventDirs: Set<String> = []
     var pendingLatestEventId: UInt64 = 0
