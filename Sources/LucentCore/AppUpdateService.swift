@@ -36,11 +36,11 @@ public enum AppUpdateService {
            !ver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ver
         }
-        return "0.9.9.6"
+        return "0.9.9.7"
     }
 
     public static func currentBuildNumber(bundle: Bundle = .main) -> String {
-        (bundle.infoDictionary?["CFBundleVersion"] as? String) ?? "42"
+        (bundle.infoDictionary?["CFBundleVersion"] as? String) ?? "43"
     }
 
     private struct GitHubAssetDTO: Decodable {
