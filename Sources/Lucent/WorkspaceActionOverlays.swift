@@ -7,6 +7,7 @@ final class WorkspacePromptController: ObservableObject {
     enum Mode {
         case createFolder(pane: PaneSide, directory: URL)
         case renameSingle(pane: PaneSide, entry: FileEntry)
+        case archiveToNewFolder(pane: PaneSide, directory: URL, entries: [FileEntry])
     }
 
     @Published var activeMode: Mode?
@@ -27,6 +28,12 @@ final class WorkspacePromptController: ObservableObject {
         activeMode = .renameSingle(pane: pane, entry: entry)
     }
 
+    func presentArchiveFolder(entries: [FileEntry], in pane: PaneSide, directory: URL) {
+        inlineError = nil
+        inputText = entries.first.map { "\($0.url.deletingPathExtension().lastPathComponent) 等\(entries.count)项" } ?? "归档文件夹"
+        activeMode = .archiveToNewFolder(pane: pane, directory: directory, entries: entries)
+    }
+
     func dismiss() {
         activeMode = nil
         inlineError = nil
@@ -37,9 +44,19 @@ struct WorkspacePromptSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var prompt: WorkspacePromptController
 
-    private var isCreateFolder: Bool {
-        if case .createFolder = prompt.activeMode { return true }
-        return false
+    private var isFolderMode: Bool {
+        switch prompt.activeMode {
+        case .createFolder, .archiveToNewFolder: true
+        case .renameSingle, .none: false
+        }
+    }
+
+    private var promptTitle: String {
+        switch prompt.activeMode {
+        case .createFolder: "新建文件夹"
+        case .archiveToNewFolder(_, _, let entries): "新建文件夹并移入 \(entries.count) 项"
+        case .renameSingle, .none: "重命名项目"
+        }
     }
 
     var body: some View {
@@ -48,21 +65,21 @@ struct WorkspacePromptSheetView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     SquircleBadge(
-                        symbol: isCreateFolder ? "folder.badge.plus" : "character.cursor.ibeam",
+                        symbol: isFolderMode ? "folder.badge.plus" : "character.cursor.ibeam",
                         topColor: .cyan,
                         bottomColor: .blue,
                         size: 34
                     )
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isCreateFolder ? "新建文件夹" : "重命名项目").font(.headline)
+                        Text(promptTitle).font(.headline)
                         Text(subtitleText).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                 }
 
                 GlassInputField(
-                    symbol: isCreateFolder ? "folder" : "pencil",
-                    placeholder: isCreateFolder ? "输入新文件夹名称…" : "输入新名称…",
+                    symbol: isFolderMode ? "folder" : "pencil",
+                    placeholder: isFolderMode ? "输入新文件夹名称…" : "输入新名称…",
                     text: $prompt.inputText
                 )
                 .onSubmit { viewModel.submitWorkspacePrompt() }
@@ -81,7 +98,7 @@ struct WorkspacePromptSheetView: View {
                     Button("取消") { prompt.dismiss() }
                         .keyboardShortcut(.cancelAction)
                         .buttonStyle(GlassPillButtonStyle())
-                    Button(isCreateFolder ? "创建" : "确认重命名") { viewModel.submitWorkspacePrompt() }
+                    Button(isFolderMode ? "确认创建" : "确认重命名") { viewModel.submitWorkspacePrompt() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(GlassPillButtonStyle(prominent: true))
                 }
@@ -94,6 +111,7 @@ struct WorkspacePromptSheetView: View {
     private var subtitleText: String {
         switch prompt.activeMode {
         case .createFolder(_, let dir): "位置：\(dir.path)"
+        case .archiveToNewFolder(_, let dir, let items): "位置：\(dir.path)（将移动 \(items.count) 项）"
         case .renameSingle(_, let entry): "原名称：\(entry.name)"
         case .none: ""
         }
@@ -142,6 +160,10 @@ struct WorkspaceFloatingActionBar: View {
                         } else {
                             Button("批量重命名") { viewModel.activePane = pane; viewModel.showBatchRenameSheet = true }
                                 .buttonStyle(GlassPillButtonStyle())
+                            Button("归档入新文件夹 ⌃⌘N") {
+                                viewModel.beginArchiveSelectionToNewFolder(in: pane, overrideEntries: selected)
+                            }
+                            .buttonStyle(GlassPillButtonStyle())
                         }
                         Button("废纸篓 ⌘⌫") { viewModel.trashEntries(selected, in: pane) }
                             .buttonStyle(GlassPillButtonStyle())

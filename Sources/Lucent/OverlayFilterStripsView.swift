@@ -126,7 +126,7 @@ struct OverlayBottomFooterBar: View {
                 } else {
                     LucentBrandIconView(size: 17)
                 }
-                Text(L10n.translate(viewModel.serviceMessage ?? "⌘1..9 瞬启候选 · ⌘C 复制结果 · ⌘↩ 切换快捷按钮/打开"))
+                Text(L10n.translate(viewModel.serviceMessage ?? "↩ 打开/粘贴 · ⌘↩ 访达/预览 · ⌘C 复制 · ⌘K 更多动作"))
                     .font(.caption2).foregroundStyle(LiquidColors.textSecondary).lineLimit(1)
                 Spacer()
 

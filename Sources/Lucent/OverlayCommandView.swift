@@ -74,11 +74,13 @@ struct OverlayCommandView: View {
         let hasQuery = !viewModel.overlayQuery.isEmpty
         return HStack(alignment: .center, spacing: 10) {
             Group {
-                if viewModel.activeScopedPlugin == nil && viewModel.omniFilter == .all {
+                if let scoped = viewModel.activeScopedPlugin {
+                    PluginIconBadge(plugin: scoped, size: 36)
+                } else if viewModel.omniFilter == .all {
                     LucentBrandIconView(size: 36, showAmbientGlow: themeManager.resolvedIsDark)
                 } else {
                     SquircleBadge(
-                        symbol: viewModel.activeScopedPlugin?.manifest.icon ?? viewModel.omniFilter.symbolName,
+                        symbol: viewModel.omniFilter.symbolName,
                         topColor: filterBadgeColors.0,
                         bottomColor: filterBadgeColors.1,
                         size: 36

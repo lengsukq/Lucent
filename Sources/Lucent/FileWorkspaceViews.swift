@@ -46,6 +46,55 @@ struct FileWorkspaceView: View {
     }
 }
 
+struct WorkspaceTopToolbar: View {
+    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var workspace: WorkspaceStore
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self._workspace = ObservedObject(wrappedValue: viewModel.workspace)
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(ExplorerLayoutMode.allCases) { mode in
+                    Button(mode.title) { viewModel.layoutMode = mode }
+                        .buttonStyle(GlassPillButtonStyle(prominent: viewModel.layoutMode == mode))
+                }
+                if viewModel.layoutMode == .dual {
+                    Button { viewModel.syncOtherPaneToCurrent() } label: {
+                        Label("同步对栏", systemImage: "arrow.right.circle")
+                    }
+                    .buttonStyle(GlassPillButtonStyle()).help("让另一栏立即打开当前目录")
+                    Button { viewModel.swapDualPanes() } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(GlassPillButtonStyle()).help("交换左右两栏当前目录")
+                }
+                Button("新建标签") { viewModel.addTab(pane: viewModel.activePane) }.buttonStyle(GlassPillButtonStyle())
+                Button("新建目录") { viewModel.beginCreateFolder(in: viewModel.activePane) }
+                    .buttonStyle(GlassPillButtonStyle()).help("在此目录新建文件夹 (⇧⌘N)")
+                Button("批量重命名") { viewModel.showBatchRenameSheet = true }.buttonStyle(GlassPillButtonStyle())
+                Button("秒搜目录") { viewModel.openQuickDirectorySearchFromWorkspace() }
+                    .buttonStyle(GlassPillButtonStyle()).help("在快捷台中秒搜此目录 (⌥⌘F)")
+
+                Spacer(minLength: 8)
+                Button { viewModel.showWorkspacePreview.toggle() } label: {
+                    Label(L10n.pick("预览栏", "Preview"), systemImage: "sidebar.right")
+                }
+                .buttonStyle(GlassPillButtonStyle(prominent: viewModel.showWorkspacePreview))
+                .help("展开或收起右侧文件实时预览栏")
+                Button("快捷台 (⌥Space)") { viewModel.showOverlay(filter: .all) }.buttonStyle(GlassPillButtonStyle())
+                Button("流量 (⌥N)") { viewModel.openRoute(.networkMonitor) }.buttonStyle(GlassPillButtonStyle())
+                Button("截图 (⌥A)") { viewModel.captureAndPinScreenshot() }.buttonStyle(GlassPillButtonStyle(prominent: true))
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .liquidGlassCard(cornerRadius: LiquidRadii.bento)
+    }
+}
+
 private struct LocationSidebarView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var workspace: WorkspaceStore

@@ -114,6 +114,12 @@ struct WorkspaceEntryContextMenu: View {
             viewModel.showBatchRenameSheet = true
         }
         Button("新建文件夹… (⇧⌘N)") { viewModel.beginCreateFolder(in: pane) }
+        if !targets.isEmpty {
+            Button("新建文件夹并移入这 \(targets.count) 项 (⌃⌘N)") {
+                selectTargetsIfNeeded(targets)
+                viewModel.beginArchiveSelectionToNewFolder(in: pane, overrideEntries: targets)
+            }
+        }
 
         Divider()
 

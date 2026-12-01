@@ -13,9 +13,27 @@ struct SidePreviewPanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            let visible = viewModel.activePaneState.visibleEntries
+            let currentIdx = viewModel.selectedEntry.flatMap { sel in visible.firstIndex(where: { $0.id == sel.id }) }
             HStack(spacing: 6) {
                 Text("侧边实时预览").font(.subheadline.weight(.bold)).lineLimit(1)
                 Spacer(minLength: 4)
+                if let currentIdx, visible.count > 1 {
+                    HStack(spacing: 2) {
+                        Button { _ = viewModel.stepWorkspaceSelection(by: -1) } label: {
+                            Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
+                                .frame(width: 20, height: 20).background(LiquidColors.pillSurface, in: Circle())
+                        }
+                        .buttonStyle(.plain).help("上一项 (← / ↑)")
+                        Text("\(currentIdx + 1)/\(visible.count)")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).padding(.horizontal, 3)
+                        Button { _ = viewModel.stepWorkspaceSelection(by: 1) } label: {
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+                                .frame(width: 20, height: 20).background(LiquidColors.pillSurface, in: Circle())
+                        }
+                        .buttonStyle(.plain).help("下一项 (→ / ↓)")
+                    }
+                }
                 if let entry = viewModel.selectedEntry {
                     Text(entry.mediaKind.badgeTitle)
                         .font(.caption2.weight(.semibold))
@@ -39,6 +57,18 @@ struct SidePreviewPanelView: View {
 
             SideLivePreviewCard(previewState: viewModel.previewState)
                 .frame(maxWidth: .infinity, minHeight: 220, maxHeight: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    if let entry = viewModel.selectedEntry {
+                        viewModel.openEntry(entry, in: viewModel.activePane)
+                    }
+                }
+                .onTapGesture {
+                    guard let entry = viewModel.selectedEntry else { return }
+                    if [.image, .markdown, .text].contains(entry.mediaKind) {
+                        viewModel.openEntry(entry, in: viewModel.activePane)
+                    }
+                }
 
             if let entry = viewModel.selectedEntry {
                 entryMetadataCard(entry)
@@ -141,6 +171,9 @@ struct SidePreviewPanelView: View {
                         viewModel.openRoute(.videoPlayer(entry.url, siblingsVideos, true))
                     }
                     .buttonStyle(GlassPillButtonStyle())
+                    Button("外部") { AppViewModel.openExternalMedia(entry.url) }
+                        .buttonStyle(GlassPillButtonStyle())
+                        .help("优先使用 IINA / 默认外部播放器打开")
                     Button("Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.url]) }
                         .buttonStyle(GlassPillButtonStyle())
                 } else if entry.mediaKind == .audio {

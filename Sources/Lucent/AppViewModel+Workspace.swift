@@ -3,50 +3,6 @@ import Foundation
 import LucentCore
 
 extension AppViewModel {
-    func startPreview(for entry: FileEntry) {
-        runtime.previewTask?.cancel(); runtime.hashTask?.cancel()
-        computedSHA256 = nil; isComputingSHA256 = false; ocrResultText = ""; barcodeResults = []
-        previewState = .loading(entry)
-        runtime.previewTask = Task {
-            try? await Task.sleep(for: .milliseconds(65))
-            guard !Task.isCancelled else { return }
-            switch entry.mediaKind {
-            case .image:
-                let loaded = await Task.detached(priority: .userInitiated) {
-                    (MediaClassifier.makeThumbnail(at: entry.url), MediaClassifier.readImageDimensions(at: entry.url))
-                }.value
-                guard !Task.isCancelled else { return }
-                previewState = loaded.0.map { .image(entry, $0, loaded.1) } ?? .folderOrGeneric(entry)
-            case .video, .audio: previewState = .videoOrAudio(entry)
-            case .pdf: previewState = .pdf(entry)
-            case .markdown:
-                let loaded = await Task.detached(priority: .userInitiated) {
-                    let doc = MediaClassifier.loadDocumentText(at: entry.url, maxBytes: 32_768)
-                    let parsed = MarkdownDocumentParser.parse(doc.text)
-                    return (parsed, doc.isTruncated)
-                }.value
-                guard !Task.isCancelled else { return }
-                previewState = .markdown(entry, loaded.0, loaded.1)
-            case .text:
-                let loaded = await Task.detached(priority: .userInitiated) { MediaClassifier.loadTextPreview(at: entry.url) }.value
-                guard !Task.isCancelled else { return }
-                previewState = .text(entry, loaded.text, loaded.isTruncated)
-            case .folder, .archive, .other: previewState = .folderOrGeneric(entry)
-            }
-        }
-    }
-
-    func computeSHA256ForSelection() {
-        guard let entry = selectedEntry, !entry.isDirectory else { return }
-        runtime.hashTask?.cancel(); isComputingSHA256 = true; computedSHA256 = nil
-        let targetURL = entry.url
-        runtime.hashTask = Task {
-            let result = await Task.detached(priority: .utility) { try? DirectoryScanner.computeSHA256(for: targetURL) }.value
-            guard !Task.isCancelled else { return }
-            isComputingSHA256 = false; computedSHA256 = result ?? "计算失败"
-        }
-    }
-
     var batchRenameTargets: [FileEntry] {
         let visible = activePaneState.visibleEntries
         let picked = visible.filter { selectedEntryIDs.contains($0.id) }
@@ -76,31 +32,67 @@ extension AppViewModel {
         let home = fm.homeDirectoryForCurrentUser
         let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Desktop")
         let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Downloads")
-        locations = Self.buildLocationItems(home: home, desktop: desktop, downloads: downloads, volumes: cachedVolumes.filter { $0.mountPath != "/" })
+        let cachedHomeSummary = cachedVolumes.first(where: { $0.mountPath == "/" })
+        locations = Self.buildLocationItems(
+            home: home, desktop: desktop, downloads: downloads,
+            homeSummary: cachedHomeSummary,
+            volumes: cachedVolumes.filter { $0.mountPath != "/" }
+        )
 
         workspaceRuntime.locationRefreshTask?.cancel()
         workspaceRuntime.locationRefreshTask = Task { [weak self] in
             let detected = await Task.detached(priority: .userInitiated) {
-                (volumes: VolumeInspector.mountedVolumes(), tooling: HostToolingStatus.detect())
+                (homeSummary: VolumeInspector.inspect(url: home), volumes: VolumeInspector.mountedVolumes(), tooling: HostToolingStatus.detect())
             }.value
             guard !Task.isCancelled, let self else { return }
             self.cachedVolumes = detected.volumes; self.toolingStatus = detected.tooling
-            self.locations = Self.buildLocationItems(home: home, desktop: desktop, downloads: downloads, volumes: detected.volumes.filter { $0.mountPath != "/" })
+            self.locations = Self.buildLocationItems(
+                home: home, desktop: desktop, downloads: downloads,
+                homeSummary: detected.homeSummary,
+                volumes: detected.volumes.filter { $0.mountPath != "/" }
+            )
         }
     }
 
-    private static func buildLocationItems(home: URL, desktop: URL, downloads: URL, volumes: [VolumeSummary]) -> [LocationItem] {
+    private static func buildLocationItems(
+        home: URL, desktop: URL, downloads: URL, homeSummary: VolumeSummary?, volumes: [VolumeSummary]
+    ) -> [LocationItem] {
+        let fm = FileManager.default
         var items: [LocationItem] = [
-            LocationItem(name: "个人目录", url: home, kind: .home, volumeSummary: VolumeInspector.inspect(url: home)),
+            LocationItem(name: "个人目录", url: home, kind: .home, volumeSummary: homeSummary),
             LocationItem(name: "桌面", url: desktop, kind: .desktop),
             LocationItem(name: "下载", url: downloads, kind: .downloads)
         ]
+        let standardFolders: [(FileManager.SearchPathDirectory, String, LocationKind)] = [
+            (.documentDirectory, "文稿", .documents),
+            (.picturesDirectory, "图片", .pictures),
+            (.moviesDirectory, "影片", .movies)
+        ]
+        for (dirKey, title, kind) in standardFolders {
+            if let folderURL = fm.urls(for: dirKey, in: .userDomainMask).first, fm.fileExists(atPath: folderURL.path) {
+                items.append(LocationItem(name: title, url: folderURL, kind: kind))
+            }
+        }
         for volume in volumes {
             let url = URL(fileURLWithPath: volume.mountPath)
             let kind: LocationKind = volume.formatKind == .smb ? .network : .external
             items.append(LocationItem(name: volume.name, url: url, kind: kind, volumeSummary: volume))
         }
         return items
+    }
+
+    func syncOtherPaneToCurrent() {
+        let otherPane: PaneSide = activePane == .left ? .right : .left
+        navigate(pane: otherPane, to: activePaneState.currentDirectory)
+        serviceMessage = L10n.pick("已将对侧目录同步为「\(activePaneState.currentDirectory.lastPathComponent)」", "Synced opposite pane")
+    }
+
+    func swapDualPanes() {
+        let leftDir = leftPane.currentDirectory
+        let rightDir = rightPane.currentDirectory
+        navigate(pane: .left, to: rightDir)
+        navigate(pane: .right, to: leftDir)
+        serviceMessage = L10n.pick("已交换左右栏目录", "Swapped dual panes")
     }
 
     func refreshDirectory(pane: PaneSide, forceRescan: Bool = false) {
@@ -175,6 +167,7 @@ extension AppViewModel {
         selectionAnchorID = nil; activeDragURLs = []; workspacePrompt.dismiss()
         directoryCache.trimKeepingRecent(16)
         WorkspaceThumbnailCache.shared.clearAll()
+        WorkspaceSidePreviewCache.clearAll()
         leftPane.entries = []; rightPane.entries = []
         leftPane.recursiveSearchHits = []; rightPane.recursiveSearchHits = []
         leftPane.isScanning = false; rightPane.isScanning = false
@@ -199,6 +192,8 @@ extension AppViewModel {
         everythingIndex = nil; runtime.activeIndexScopeKey = nil; displayedCandidates = []
         directoryCache.clear()
         WorkspaceThumbnailCache.shared.clearAll()
+        WorkspaceSidePreviewCache.clearAll()
+        ImageViewerDecodedCache.shared.clearAll()
         IconCache.shared.clearAll()
         MemoryStats.reclaimFreeHeapPages()
         let mb = String(format: "%.1f MB", MemoryStats.currentPhysicalFootprintMB())

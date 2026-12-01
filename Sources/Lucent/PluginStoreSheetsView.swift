@@ -13,8 +13,11 @@ struct SinglePluginConfirmSheet: View {
 
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
+                let sym = (m.icon?.isEmpty == false && !PluginIconResolver.looksLikeRelativeFilePath(m.icon))
+                    ? (m.icon ?? "puzzlepiece.extension.fill")
+                    : "puzzlepiece.extension.fill"
                 SquircleBadge(
-                    symbol: m.icon ?? "puzzlepiece.extension.fill",
+                    symbol: sym,
                     topColor: .cyan,
                     bottomColor: .indigo,
                     size: 42

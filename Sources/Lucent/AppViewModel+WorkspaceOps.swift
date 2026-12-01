@@ -8,9 +8,19 @@ extension AppViewModel {
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let code = event.keyCode
         if flags.isEmpty && code == 53 { return escapeWorkspaceSelectionOrClipboard() }
-        if flags.isEmpty && (code == 126 || code == 125) { return stepWorkspaceSelection(by: code == 126 ? -1 : 1) }
+        if flags.isEmpty && (code == 123 || code == 124) {
+            return stepWorkspaceSelection(by: code == 123 ? -1 : 1)
+        }
+        if flags.isEmpty && (code == 126 || code == 125) {
+            let stride = activePaneState.displayMode == .compact ? 2 : 1
+            return stepWorkspaceSelection(by: code == 126 ? -stride : stride)
+        }
         if flags.isEmpty && code == 49, let entry = selectedEntry {
-            if !showWorkspacePreview { showWorkspacePreview = true } else { openEntry(entry, in: activePane) }
+            if !showWorkspacePreview {
+                showWorkspacePreview = true
+            } else if !entry.isDirectory || entry.isPackage {
+                openEntry(entry, in: activePane)
+            }
             return true
         }
         if flags.isEmpty && code == 36 {
@@ -19,9 +29,20 @@ extension AppViewModel {
             beginSingleRename(picked[0], in: activePane); return true
         }
         if flags == [.command, .shift] && (key == "n" || code == 45) { beginCreateFolder(in: activePane); return true }
+        if flags == [.command, .control] && (key == "n" || code == 45) { beginArchiveSelectionToNewFolder(in: activePane); return true }
         if flags == [.command, .option] && (key == "v" || code == 9) { pasteWorkspaceClipboard(in: activePane, forceMove: true); return true }
         if flags == [.command, .option] && (key == "f" || code == 3) { openQuickDirectorySearchFromWorkspace(); return true }
         guard flags == [.command] else { return false }
+        if code == 126 {
+            navigate(pane: activePane, to: activePaneState.currentDirectory.deletingLastPathComponent()); return true
+        }
+        if code == 125 || key == "o" {
+            let picked = selectedEntries(in: activePane)
+            if !picked.isEmpty { openEntries(picked, in: activePane); return true }
+            if let entry = selectedEntry { openEntry(entry, in: activePane); return true }
+            return false
+        }
+        if key == "[" { goBack(pane: activePane); return true }
         if key == "f" || code == 3 { focusWorkspaceSearchField(); return true }
         if key == "a" || code == 0 { selectAllInActivePane(); return true }
         if key == "c" || code == 8 { copySelectionToWorkspaceClipboard(cut: false); return true }
@@ -50,6 +71,17 @@ extension AppViewModel {
         } catch { presentWorkspaceError(error) }
     }
 
+    func beginArchiveSelectionToNewFolder(in pane: PaneSide, overrideEntries: [FileEntry]? = nil) {
+        activePane = pane
+        let targets = overrideEntries ?? selectedEntries(in: pane)
+        guard !targets.isEmpty else { return }
+        let dir = (pane == .left ? leftPane : rightPane).currentDirectory
+        do {
+            try WorkspaceFileOperations.checkWritableDirectory(dir)
+            workspacePrompt.presentArchiveFolder(entries: targets, in: pane, directory: dir)
+        } catch { presentWorkspaceError(error) }
+    }
+
     func submitWorkspacePrompt() {
         guard let mode = workspacePrompt.activeMode else { return }
         do {
@@ -63,6 +95,14 @@ extension AppViewModel {
                 let renamed = try WorkspaceFileOperations.renameItem(at: entry.url, to: workspacePrompt.inputText)
                 workspacePrompt.dismiss()
                 invalidateAndRefreshAfterFileOp(affectedDirs: [dir], highlightURLs: [renamed], in: pane, message: "已重命名为“\(renamed.lastPathComponent)”")
+            case .archiveToNewFolder(let pane, let dir, let entries):
+                let created = try WorkspaceFileOperations.createFolder(named: workspacePrompt.inputText, in: dir)
+                _ = try WorkspaceFileOperations.moveItems(entries.map(\.url), to: created)
+                workspacePrompt.dismiss()
+                invalidateAndRefreshAfterFileOp(
+                    affectedDirs: [dir, created], highlightURLs: [created], in: pane,
+                    message: "已将 \(entries.count) 项归档至“\(created.lastPathComponent)”"
+                )
             }
         } catch let err as LucentError {
             if case .readOnlyVolume = err { workspacePrompt.dismiss(); diagnostic = err.diagnostic }

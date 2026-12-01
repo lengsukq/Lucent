@@ -165,13 +165,17 @@ struct WorkspaceEntriesContentView: View {
     }
 
     private var gridCardsStack: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: isDual ? 104 : 118, maximum: 152), spacing: 10)], spacing: 10) {
+        let tier = viewModel.workspace.gridScaleTier
+        let minCol: CGFloat = tier == 0 ? 84 : (tier == 2 ? 148 : (isDual ? 104 : 118))
+        let maxCol: CGFloat = tier == 0 ? 108 : (tier == 2 ? 196 : 152)
+        let thumbSize: CGFloat = tier == 0 ? 58 : (tier == 2 ? 112 : (isDual ? 74 : 84))
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minCol, maximum: maxCol), spacing: 10)], spacing: 10) {
             ForEach(entries) { entry in
                 let subPath = state.relativeSubfolderPath(for: entry)
                 decorateEntryView(entry: entry, cornerRadius: LiquidRadii.control) {
                     VStack(spacing: 6) {
                         VStack(spacing: 6) {
-                            WorkspaceThumbStage(entry: entry, size: isDual ? 74 : 84)
+                            WorkspaceThumbStage(entry: entry, size: thumbSize)
                             Text(entry.name)
                                 .font(.caption.weight(.medium)).foregroundStyle(LiquidColors.textPrimary)
                                 .multilineTextAlignment(.center).lineLimit(2).frame(height: 30, alignment: .top)
@@ -225,6 +229,7 @@ struct WorkspaceEntriesContentView: View {
         let isCut = viewModel.isCutPending(entry)
         let isDropHovered = canvas.hoveredDropID == entry.id
         let base = itemContent()
+            .id(entry.id)
             .opacity(isCut ? 0.54 : 1.0)
             .background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

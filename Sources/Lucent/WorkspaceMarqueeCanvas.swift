@@ -102,17 +102,25 @@ struct WorkspaceMarqueeContainer<Content: View>: View {
         let paneDropID = "pane:\(pane.rawValue)"
         GeometryReader { viewport in
             ZStack(alignment: .topLeading) {
-                ScrollView {
-                    ZStack(alignment: .topLeading) {
-                        Color.clear
-                            .frame(minWidth: max(1, viewport.size.width), minHeight: max(1, viewport.size.height))
-                            .contentShape(Rectangle())
-                            .onTapGesture { viewModel.clearWorkspaceSelection(in: pane) }
-                            .contextMenu { WorkspaceCanvasContextMenu(viewModel: viewModel, pane: pane, state: state) }
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                                .frame(minWidth: max(1, viewport.size.width), minHeight: max(1, viewport.size.height))
+                                .contentShape(Rectangle())
+                                .onTapGesture { viewModel.clearWorkspaceSelection(in: pane) }
+                                .contextMenu { WorkspaceCanvasContextMenu(viewModel: viewModel, pane: pane, state: state) }
 
-                        content()
+                            content()
+                        }
+                        .frame(minWidth: max(1, viewport.size.width), minHeight: max(1, viewport.size.height), alignment: .topLeading)
                     }
-                    .frame(minWidth: max(1, viewport.size.width), minHeight: max(1, viewport.size.height), alignment: .topLeading)
+                    .onChange(of: viewModel.selectedEntry?.id) { _, newID in
+                        guard viewModel.activePane == pane, let newID else { return }
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            scrollProxy.scrollTo(newID)
+                        }
+                    }
                 }
 
                 if let rect = canvas.marqueeRect, rect.width > 1 || rect.height > 1 {

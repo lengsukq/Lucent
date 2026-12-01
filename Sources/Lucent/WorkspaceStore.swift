@@ -24,6 +24,7 @@ final class WorkspaceStore: ObservableObject {
     @Published var renameRule = BatchRenameRule()
     @Published var workspaceClipboard: WorkspaceClipboardState?
     @Published var workspaceSearchFocusToken: Int = 0
+    @Published var gridScaleTier: Int = 1
 
     init() {
         let home = FileManager.default.homeDirectoryForCurrentUser

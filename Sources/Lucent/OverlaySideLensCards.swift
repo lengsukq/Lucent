@@ -4,29 +4,55 @@ import LucentCore
 import SwiftUI
 
 @MainActor
-private final class ImageQRScannerState: ObservableObject {
+private final class ImageClipboardLensState: ObservableObject {
+    @Published var previewImage: NSImage?
     @Published var barcodes: [String] = []
-    private var scannedPath: String?
-    private var scanTask: Task<Void, Never>?
+    private var cachedAnalysis: VisionTextAnalysis?
+    private var loadedPath: String?
+    private var workTask: Task<Void, Never>?
 
-    func scanIfNeeded(url: URL) {
-        let path = url.path
-        guard scannedPath != path else { return }
-        scannedPath = path; barcodes = []; scanTask?.cancel()
-        scanTask = Task {
+    func loadIfNeeded(url: URL) {
+        let path = url.standardizedFileURL.path
+        guard loadedPath != path else { return }
+        loadedPath = path; previewImage = nil; cachedAnalysis = nil; barcodes = []; workTask?.cancel()
+        workTask = Task {
+            let thumbImg = await Task.detached(priority: .userInitiated) { () -> NSImage? in
+                if let cg = MediaClassifier.makeThumbnail(at: url, maxPixelSize: 640) {
+                    return NSImage(cgImage: cg, size: .zero)
+                }
+                return NSImage(contentsOf: url)
+            }.value
+            guard !Task.isCancelled, self.loadedPath == path else { return }
+            self.previewImage = thumbImg
             try? await Task.sleep(for: .milliseconds(90))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.loadedPath == path else { return }
             let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
             guard size > 0, size < 15_000_000 else { return }
-            let detected = await Task.detached(priority: .utility) {
-                (try? VisionService.analyzeTextAndBarcodes(at: url).barcodes) ?? []
+            let analysis = await Task.detached(priority: .utility) {
+                try? VisionService.analyzeTextAndBarcodes(at: url)
             }.value
-            guard !Task.isCancelled, self.scannedPath == path else { return }
-            self.barcodes = detected
+            guard !Task.isCancelled, self.loadedPath == path, let analysis else { return }
+            self.cachedAnalysis = analysis
+            self.barcodes = analysis.barcodes
         }
     }
 
-    func cancel() { scanTask?.cancel(); scanTask = nil }
+    func presentOCR(for url: URL, onNotice: @escaping (String) -> Void) {
+        if let cached = cachedAnalysis {
+            OCRResultWindowController.shared.present(imageURL: url, analysis: cached)
+            if cached.recognizedText.isEmpty && cached.barcodes.isEmpty { onNotice("未检测到图片文字或条码") }
+            return
+        }
+        Task {
+            if let fresh = await Task.detached(priority: .userInitiated, operation: { try? VisionService.analyzeTextAndBarcodes(at: url) }).value {
+                self.cachedAnalysis = fresh
+                OCRResultWindowController.shared.present(imageURL: url, analysis: fresh)
+                if fresh.recognizedText.isEmpty && fresh.barcodes.isEmpty { onNotice("未检测到图片文字或条码") }
+            }
+        }
+    }
+
+    func cancel() { workTask?.cancel(); workTask = nil }
 }
 
 @MainActor
@@ -96,18 +122,19 @@ struct ImageClipboardLensCard: View {
     let url: URL; let dimensions: CGSize; let clip: ClipboardEntry
     let onCopyImage: () -> Void; let onPasteImage: () -> Void; let onPinOverlay: () -> Void; let onOpenViewer: () -> Void
     let onTogglePin: () -> Void; let onCopyText: (String, String) -> Void
-    @StateObject private var qrState = ImageQRScannerState()
+    @StateObject private var lensState = ImageClipboardLensState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                if let img = NSImage(contentsOf: url) {
+                if let img = lensState.previewImage {
                     Image(nsImage: img).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
                         .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                         .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 } else {
-                    Text("无法读取图片").font(.caption).foregroundStyle(LiquidColors.textSecondary)
+                    Text(FileManager.default.fileExists(atPath: url.path) ? "正在预览…" : "无法读取图片")
+                        .font(.caption).foregroundStyle(LiquidColors.textSecondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if dimensions.width > 0 && dimensions.height > 0 {
@@ -117,10 +144,12 @@ struct ImageClipboardLensCard: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 168, maxHeight: 215, alignment: .center)
+            .contentShape(RoundedRectangle(cornerRadius: LiquidRadii.card, style: .continuous))
+            .onTapGesture { onOpenViewer() }
             .background(Color.black.opacity(0.10), in: RoundedRectangle(cornerRadius: LiquidRadii.card, style: .continuous))
             .liquidGlassCard(cornerRadius: LiquidRadii.card, solidReadable: true)
 
-            if let firstCode = qrState.barcodes.first {
+            if let firstCode = lensState.barcodes.first {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode.viewfinder").font(.callout).foregroundStyle(.cyan)
                     Text(firstCode).font(.caption2.monospaced()).foregroundStyle(LiquidColors.textPrimary).lineLimit(1)
@@ -139,15 +168,18 @@ struct ImageClipboardLensCard: View {
                     Button { onPasteImage() } label: { Label("直接粘贴 ⇧↩", systemImage: "arrow.turn.down.left") }.buttonStyle(GlassPillButtonStyle())
                 }
                 HStack(spacing: 6) {
-                    Button { onPinOverlay() } label: { Label("贴图置顶", systemImage: "pin.fill") }.buttonStyle(GlassPillButtonStyle())
-                    Button("看图置顶", action: onOpenViewer).buttonStyle(GlassPillButtonStyle())
+                    Button { lensState.presentOCR(for: url) { msg in onCopyText("", msg) } } label: {
+                        Label("识字", systemImage: "text.viewfinder")
+                    }.buttonStyle(GlassPillButtonStyle())
+                    Button { onPinOverlay() } label: { Label("贴图", systemImage: "pin.fill") }.buttonStyle(GlassPillButtonStyle())
+                    Button("大图", action: onOpenViewer).buttonStyle(GlassPillButtonStyle())
                     Button(clip.isPinned ? "取消收藏" : "收藏", action: onTogglePin).buttonStyle(GlassPillButtonStyle())
                 }
             }
         }
-        .onAppear { qrState.scanIfNeeded(url: url) }
-        .onChange(of: url) { _, newURL in qrState.scanIfNeeded(url: newURL) }
-        .onDisappear { qrState.cancel() }
+        .onAppear { lensState.loadIfNeeded(url: url) }
+        .onChange(of: url) { _, newURL in lensState.loadIfNeeded(url: newURL) }
+        .onDisappear { lensState.cancel() }
     }
 }
 

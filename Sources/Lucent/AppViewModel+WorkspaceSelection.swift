@@ -197,6 +197,36 @@ extension AppViewModel {
             openEntry(first, in: pane)
             return
         }
-        for item in entries { NSWorkspace.shared.open(item.url) }
+        let visible = (pane == .left ? leftPane : rightPane).visibleEntries
+        var openedWindows = 0
+        for item in entries {
+            if item.isDirectory && !item.isPackage {
+                NSWorkspace.shared.open(item.url)
+                continue
+            }
+            switch item.mediaKind {
+            case .image, .video, .audio, .markdown, .text:
+                if openedWindows < 6 {
+                    let siblings = siblingsForMedia(kind: item.mediaKind, in: visible)
+                    openMediaWindow(for: item.url, kind: item.mediaKind, siblings: siblings, pinOnTop: false)
+                    openedWindows += 1
+                } else {
+                    NSWorkspace.shared.open(item.url)
+                }
+            default:
+                NSWorkspace.shared.open(item.url)
+            }
+        }
+    }
+
+    private func siblingsForMedia(kind: PreviewMediaKind, in visible: [FileEntry]) -> [URL] {
+        switch kind {
+        case .image, .video, .audio:
+            return visible.filter { $0.mediaKind == kind }.map(\.url)
+        case .markdown, .text:
+            return visible.filter { $0.mediaKind == .markdown || $0.mediaKind == .text }.map(\.url)
+        default:
+            return []
+        }
     }
 }

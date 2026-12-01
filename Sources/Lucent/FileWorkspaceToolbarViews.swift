@@ -1,45 +1,6 @@
 import LucentCore
 import SwiftUI
 
-struct WorkspaceTopToolbar: View {
-    @ObservedObject var viewModel: AppViewModel
-    @ObservedObject private var workspace: WorkspaceStore
-
-    init(viewModel: AppViewModel) {
-        self.viewModel = viewModel
-        self._workspace = ObservedObject(wrappedValue: viewModel.workspace)
-    }
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(ExplorerLayoutMode.allCases) { mode in
-                    Button(mode.title) { viewModel.layoutMode = mode }
-                        .buttonStyle(GlassPillButtonStyle(prominent: viewModel.layoutMode == mode))
-                }
-                Button("新建标签") { viewModel.addTab(pane: viewModel.activePane) }.buttonStyle(GlassPillButtonStyle())
-                Button("新建目录") { viewModel.beginCreateFolder(in: viewModel.activePane) }
-                    .buttonStyle(GlassPillButtonStyle()).help("在此目录新建文件夹 (⇧⌘N)")
-                Button("批量重命名") { viewModel.showBatchRenameSheet = true }.buttonStyle(GlassPillButtonStyle())
-                Button("秒搜目录") { viewModel.openQuickDirectorySearchFromWorkspace() }
-                    .buttonStyle(GlassPillButtonStyle()).help("在快捷台中秒搜此目录 (⌥⌘F)")
-
-                Spacer(minLength: 8)
-                Button { viewModel.showWorkspacePreview.toggle() } label: {
-                    Label(L10n.pick("预览栏", "Preview"), systemImage: "sidebar.right")
-                }
-                .buttonStyle(GlassPillButtonStyle(prominent: viewModel.showWorkspacePreview))
-                .help("展开或收起右侧文件实时预览栏")
-                Button("快捷台 (⌥Space)") { viewModel.showOverlay(filter: .all) }.buttonStyle(GlassPillButtonStyle())
-                Button("流量 (⌥N)") { viewModel.openRoute(.networkMonitor) }.buttonStyle(GlassPillButtonStyle())
-                Button("截图 (⌥A)") { viewModel.captureAndPinScreenshot() }.buttonStyle(GlassPillButtonStyle(prominent: true))
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .liquidGlassCard(cornerRadius: LiquidRadii.bento)
-    }
-}
-
 struct WorkspacePaneHeaderToolbar: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var workspace: WorkspaceStore
@@ -201,6 +162,19 @@ struct WorkspacePaneHeaderToolbar: View {
                         .background(state.displayMode == mode ? Color.accentColor : Color.clear, in: Capsule())
                 }
                 .buttonStyle(.plain).help("\(mode.title)视图")
+            }
+            if state.displayMode == .grid {
+                Divider().frame(height: 12).opacity(0.35)
+                Button {
+                    workspace.gridScaleTier = (workspace.gridScaleTier + 1) % 3
+                } label: {
+                    Image(systemName: workspace.gridScaleTier == 2 ? "square.grid.2x2" : (workspace.gridScaleTier == 0 ? "square.grid.4x3.fill" : "square.grid.3x2"))
+                        .font(.caption)
+                        .foregroundStyle(LiquidColors.textSecondary)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+                .help("切换缩略图网格尺寸（紧凑 / 标准 / 大图）")
             }
         }
         .padding(2).background(.ultraThinMaterial, in: Capsule())
