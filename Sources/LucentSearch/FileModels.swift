@@ -39,6 +39,9 @@ public enum LocationKind: String, Sendable, Hashable {
     case home
     case desktop
     case downloads
+    case documents
+    case pictures
+    case movies
     case external
     case network
     case custom
@@ -48,6 +51,9 @@ public enum LocationKind: String, Sendable, Hashable {
         case .home: "house.fill"
         case .desktop: "menubar.dock.rectangle"
         case .downloads: "arrow.down.circle.fill"
+        case .documents: "doc.text.fill"
+        case .pictures: "photo.on.rectangle.angled"
+        case .movies: "film.fill"
         case .external: "externaldrive.fill"
         case .network: "externaldrive.connected.to.line.below.fill"
         case .custom: "folder.fill"

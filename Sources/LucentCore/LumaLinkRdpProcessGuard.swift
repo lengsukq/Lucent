@@ -6,6 +6,7 @@ public final class BoundedPipeBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private let maxBytes: Int
     private var storage = Data()
+    private var isDetached = false
 
     public init(maxBytes: Int = 8_192) {
         self.maxBytes = max(256, maxBytes)
@@ -23,23 +24,37 @@ public final class BoundedPipeBuffer: @unchecked Sendable {
 
     public func attach(to handle: FileHandle) {
         handle.readabilityHandler = { [weak self] fh in
-            let data = fh.availableData
+            guard let self else {
+                fh.readabilityHandler = nil
+                return
+            }
+            let alreadyDetached = self.lock.withLock { self.isDetached }
+            guard !alreadyDetached else {
+                fh.readabilityHandler = nil
+                return
+            }
+            let data = (try? fh.read(upToCount: 8_192)) ?? Data()
             if data.isEmpty {
                 fh.readabilityHandler = nil
                 return
             }
-            self?.append(data)
+            self.append(data)
         }
     }
 
     public func drainAndDetach(from handle: FileHandle) -> String {
         handle.readabilityHandler = nil
-        while true {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            append(chunk)
+        let shouldDrain = lock.withLock { () -> Bool in
+            if isDetached { return false }
+            isDetached = true
+            return true
         }
-        try? handle.close()
+        if shouldDrain {
+            while let chunk = try? handle.read(upToCount: 8_192), !chunk.isEmpty {
+                append(chunk)
+            }
+            try? handle.close()
+        }
         return snapshotString()
     }
 

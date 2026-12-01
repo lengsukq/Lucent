@@ -120,13 +120,17 @@ public enum VolumeInspector {
             $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
         }
         let mountURL = URL(fileURLWithPath: mountPath)
+        // Avoid `.volumeAvailableCapacityForImportantUsageKey`, which triggers slow `CacheDelete` XPC
+        // calls and fails noisily on external/read-only NTFS volumes; compute capacity straight from `statfs`.
         let values = try? mountURL.resourceValues(forKeys: [
-            .volumeNameKey, .volumeIsReadOnlyKey, .volumeIsInternalKey,
-            .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey
+            .volumeNameKey, .volumeIsReadOnlyKey, .volumeIsInternalKey
         ])
         let isReadOnly = (values?.volumeIsReadOnly ?? false) || ((Int32(fsStat.f_flags) & MNT_RDONLY) != 0)
         let isInternal = values?.volumeIsInternal ?? (mountPath == "/")
         let name = values?.volumeName ?? (mountURL.lastPathComponent.isEmpty ? "Macintosh HD" : mountURL.lastPathComponent)
+        let blockSize = UInt64(max(1, Int64(fsStat.f_bsize)))
+        let totalCap = fsStat.f_blocks > 0 ? Int64(clamping: UInt64(fsStat.f_blocks) * blockSize) : nil
+        let availCap = fsStat.f_blocks > 0 ? Int64(clamping: UInt64(fsStat.f_bavail) * blockSize) : nil
         return VolumeSummary(
             name: name,
             mountPath: mountPath,
@@ -134,8 +138,8 @@ public enum VolumeInspector {
             formatKind: classifyFormat(fsType: fsType, isReadOnly: isReadOnly),
             isReadOnly: isReadOnly,
             isExternal: !isInternal,
-            totalBytes: values?.volumeTotalCapacity.map(Int64.init),
-            availableBytes: values?.volumeAvailableCapacityForImportantUsage
+            totalBytes: totalCap,
+            availableBytes: availCap
         )
     }
 
