@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 import LucentFoundation
 import ObjectiveC
@@ -6,17 +7,23 @@ import UniformTypeIdentifiers
 
 public final class Hev1ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     private nonisolated(unsafe) static var assocKey: UInt8 = 0
+    private static let isobmffExtensions: Set<String> = ["mp4", "m4v", "mov", "3gp", "3g2"]
     private static let containerBoxes: Set<String> = ["moov", "trak", "mdia", "minf", "stbl"]
     private static let patchableTags: Set<String> = ["hev1", "dvh1", "dvhe"]
     private static let hev1FallbackPattern = Data([0x68, 0x65, 0x76, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
     private static let hvc1Bytes: [UInt8] = [0x68, 0x76, 0x63, 0x31]
+    private static let streamChunkBytes = 1_048_576
+
+    public static func isISOBMFFURL(_ url: URL) -> Bool {
+        isobmffExtensions.contains(url.pathExtension.lowercased())
+    }
 
     public let fileURL: URL
     public let fileSize: Int64
     public let patchOffsets: [Int64]
     private let contentTypeIdentifier: String
     private let loaderQueue = DispatchQueue(label: "app.lucent.hev1.loader", qos: .userInitiated)
-    private var sharedHandle: FileHandle?
+    private var sharedFD: Int32 = -1
     private var activeRequests = Set<ObjectIdentifier>()
 
     public init(fileURL: URL, fileSize: Int64, patchOffsets: [Int64]) {
@@ -28,7 +35,10 @@ public final class Hev1ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     }
 
     deinit {
-        try? sharedHandle?.close()
+        if sharedFD >= 0 {
+            Darwin.close(sharedFD)
+            sharedFD = -1
+        }
     }
 
     public static func findHev1SampleEntryOffsets(in fileURL: URL) -> (fileSize: Int64, offsets: [Int64]) {
@@ -197,11 +207,27 @@ public final class Hev1ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         activeRequests.remove(ObjectIdentifier(loadingRequest))
     }
 
-    private func obtainHandle() throws -> FileHandle {
-        if let existing = sharedHandle { return existing }
-        let opened = try FileHandle(forReadingFrom: fileURL)
-        sharedHandle = opened
-        return opened
+    private func obtainFileDescriptor() throws -> Int32 {
+        if sharedFD >= 0 { return sharedFD }
+        let fd = Darwin.open(fileURL.path, O_RDONLY)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "无法打开媒体文件进行读取"])
+        }
+        sharedFD = fd
+        return fd
+    }
+
+    private func readChunk(fd: Int32, offset: Int64, maxLength: Int) -> Data? {
+        var buffer = Data(count: maxLength)
+        let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
+            guard let base = rawBuf.baseAddress else { return -1 }
+            return Darwin.pread(fd, base, maxLength, off_t(offset))
+        }
+        guard bytesRead > 0 else { return nil }
+        if bytesRead < maxLength {
+            buffer.count = bytesRead
+        }
+        return buffer
     }
 
     private func feedNextChunk(
@@ -215,19 +241,23 @@ public final class Hev1ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             activeRequests.remove(reqID)
             return
         }
-        let handle: FileHandle
+        let fd: Int32
         do {
-            handle = try obtainHandle()
-            try handle.seek(toOffset: UInt64(cursor))
+            fd = try obtainFileDescriptor()
         } catch {
             activeRequests.remove(reqID)
             loadingRequest.finishLoading(with: error)
             return
         }
         let remaining = endOffset - cursor
-        guard remaining > 0, var chunk = try? handle.read(upToCount: Int(min(262_144, remaining))), !chunk.isEmpty else {
+        let toRead = Int(min(Int64(Self.streamChunkBytes), remaining))
+        guard toRead > 0, var chunk = readChunk(fd: fd, offset: cursor, maxLength: toRead), !chunk.isEmpty else {
             activeRequests.remove(reqID)
             loadingRequest.finishLoading()
+            return
+        }
+        guard !loadingRequest.isCancelled, activeRequests.contains(reqID) else {
+            activeRequests.remove(reqID)
             return
         }
         let chunkEnd = cursor + Int64(chunk.count)
