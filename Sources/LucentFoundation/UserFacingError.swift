@@ -21,6 +21,7 @@ public enum LucentError: Error, Sendable {
     case invalidRenameTarget(String)
     case renameConflict(String)
     case fileOperationBlocked(title: String, reason: String, nextStep: String)
+    case networkOperationFailed(title: String, reason: String, nextStep: String)
     case visionFailed(String)
     case screenshotCancelled
     case pluginInvalid(String)
@@ -68,6 +69,13 @@ public enum LucentError: Error, Sendable {
                 title: title,
                 reason: reason,
                 dataSafety: "操作已安全中止，未破坏或覆盖任何现有文件。",
+                nextStep: nextStep
+            )
+        case .networkOperationFailed(let title, let reason, let nextStep):
+            return UserFacingDiagnostic(
+                title: title,
+                reason: reason,
+                dataSafety: "本地与远端文件均未发生任何改动。",
                 nextStep: nextStep
             )
         case .visionFailed(let detail):

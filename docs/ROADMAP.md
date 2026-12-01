@@ -27,3 +27,4 @@
 - ~~**底层目录批读取加速**~~（已落地）：已通过 `DirectoryEntryEnumerator` 接入 Darwin `getattrlistbulk` 批量目录扫描并保留 FUSE/NTFS 卷无缝降级 `readdir`。
 - **外置 NTFS 安全读写辅助**：在检测到宿主机已安装 `ntfs-3g` 且确认卷无脏标记（clean unmount）时，提供一键安全授权重挂为读写。
 - **异构视频格式与外挂字幕**：在现有 `'hev1'` 零拷贝兼容与无损快封基础上，扩展更多异构容器转封装直播及 `.srt` / `.ass` 外挂字幕轨道渲染。
+- **文件台局域网/子网互联 P2 扩展**：在 P1（原生 `NetFS` 软挂载 SMB/WebDAV/NFS + 同网段 Bonjour + 多网卡/VPN/自定义 CIDR 跨子网探测 + 加密书签）基础上，按需演进无挂载 WebDAV/SFTP 虚拟远端面板及双机 Lucent 按需开关式目录共享。

@@ -34,7 +34,15 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>流光 Lucent 需要发送 Apple Events 以执行锁屏与访达清空废纸篓等系统快捷命令。</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>流光 Lucent 需要本地网络权限，以支持局域网设备发现、流光随行远控及 LocalSend 插件在局域网内收发文件。</string>
+    <string>流光 Lucent 需要本地网络权限，以支持局域网设备发现、文件工作台局域网/子网挂载、流光随行远控及 LocalSend 插件在局域网内收发文件。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_smb._tcp</string>
+        <string>_webdav._tcp</string>
+        <string>_webdavs._tcp</string>
+        <string>_nfs._tcp</string>
+        <string>_lucent-remote._tcp</string>
+    </array>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSUIElement</key>

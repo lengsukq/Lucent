@@ -26,6 +26,15 @@ final class WorkspaceStore: ObservableObject {
     @Published var workspaceSearchFocusToken: Int = 0
     @Published var gridScaleTier: Int = 1
 
+    @Published var networkBookmarks: [NetworkShareBookmark] = []
+    @Published var mountedBookmarkPaths: [String: String] = [:]
+    @Published var customNetworkSubnets: [String] = []
+    @Published var scanWebDAVPorts: Bool = false
+    @Published var scanNFSPort: Bool = false
+    @Published var showNetworkConnectSheet: Bool = false
+    @Published var editingNetworkBookmark: NetworkShareBookmark?
+    @Published var mountingBookmarkID: String?
+
     init() {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first ?? home

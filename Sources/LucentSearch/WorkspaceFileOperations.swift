@@ -176,9 +176,34 @@ public enum WorkspaceFileOperations {
         }
         return try uniqueSources.map { src in
             var resulting: NSURL?
-            try fm.trashItem(at: src, resultingItemURL: &resulting)
-            return (resulting as URL?) ?? src
+            do {
+                try fm.trashItem(at: src, resultingItemURL: &resulting)
+                return (resulting as URL?) ?? src
+            } catch {
+                if isUnsupportedTrashError(error), inspectVolume(src)?.formatKind.isNetwork == true {
+                    throw LucentError.fileOperationBlocked(
+                        title: "该网络卷不支持废纸篓",
+                        reason: "远端共享“\(src.lastPathComponent)”所在卷未启用 macOS 废纸篓，无法安全移入废纸篓。",
+                        nextStep: "为保护远端文件，未执行永久删除；如确认彻底删除请在访达中手动操作。"
+                    )
+                }
+                throw error
+            }
         }
+    }
+
+    static func isUnsupportedTrashError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        if nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSFeatureUnsupportedError {
+            return true
+        }
+        if nsErr.domain == NSPOSIXErrorDomain && nsErr.code == Int(ENOTSUP) {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isUnsupportedTrashError(underlying)
+        }
+        return false
     }
 
     public static func uniqueCopyDestinationURL(for sourceURL: URL, in destinationDir: URL) -> URL {

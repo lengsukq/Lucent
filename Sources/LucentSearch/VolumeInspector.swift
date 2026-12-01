@@ -8,7 +8,13 @@ public enum VolumeFormatKind: String, Sendable, Hashable {
     case ntfsFuseWritable
     case exFAT
     case smb
+    case webdav
+    case nfs
     case other
+
+    public var isNetwork: Bool {
+        self == .smb || self == .webdav || self == .nfs
+    }
 
     public var badgeText: String {
         switch self {
@@ -17,6 +23,8 @@ public enum VolumeFormatKind: String, Sendable, Hashable {
         case .ntfsFuseWritable: "NTFS/FUSE · 读写"
         case .exFAT: "exFAT"
         case .smb: "SMB"
+        case .webdav: "WebDAV"
+        case .nfs: "NFS"
         case .other: "存储卷"
         }
     }
@@ -31,6 +39,7 @@ public struct VolumeSummary: Sendable, Hashable {
     public let isExternal: Bool
     public let totalBytes: Int64?
     public let availableBytes: Int64?
+    public let mountSource: String?
 
     public init(
         name: String,
@@ -40,7 +49,8 @@ public struct VolumeSummary: Sendable, Hashable {
         isReadOnly: Bool,
         isExternal: Bool,
         totalBytes: Int64?,
-        availableBytes: Int64?
+        availableBytes: Int64?,
+        mountSource: String? = nil
     ) {
         self.name = name
         self.mountPath = mountPath
@@ -50,6 +60,7 @@ public struct VolumeSummary: Sendable, Hashable {
         self.isExternal = isExternal
         self.totalBytes = totalBytes
         self.availableBytes = availableBytes
+        self.mountSource = mountSource
     }
 
     public var capacityText: String {
@@ -119,6 +130,9 @@ public enum VolumeInspector {
         let mountPath = withUnsafePointer(to: &fsStat.f_mntonname) {
             $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
         }
+        let mountSource = withUnsafePointer(to: &fsStat.f_mntfromname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
         let mountURL = URL(fileURLWithPath: mountPath)
         // Avoid `.volumeAvailableCapacityForImportantUsageKey`, which triggers slow `CacheDelete` XPC
         // calls and fails noisily on external/read-only NTFS volumes; compute capacity straight from `statfs`.
@@ -139,7 +153,8 @@ public enum VolumeInspector {
             isReadOnly: isReadOnly,
             isExternal: !isInternal,
             totalBytes: totalCap,
-            availableBytes: availCap
+            availableBytes: availCap,
+            mountSource: mountSource.isEmpty ? nil : mountSource
         )
     }
 
@@ -161,7 +176,7 @@ public enum VolumeInspector {
 
     public static func isSlowOrRemoteVolume(_ vol: VolumeSummary) -> Bool {
         let lower = vol.fileSystemType.lowercased()
-        return vol.formatKind == .smb || lower.contains("fuse") || lower.contains("ntfs")
+        return vol.formatKind.isNetwork || lower.contains("fuse") || lower.contains("ntfs")
     }
 
     public static func classifyFormat(fsType: String, isReadOnly: Bool) -> VolumeFormatKind {
@@ -173,6 +188,8 @@ public enum VolumeInspector {
         }
         if lower == "exfat" { return .exFAT }
         if lower.contains("smb") { return .smb }
+        if lower.contains("webdav") { return .webdav }
+        if lower == "nfs" || lower.hasPrefix("nfs") { return .nfs }
         return .other
     }
 }

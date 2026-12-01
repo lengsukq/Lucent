@@ -43,6 +43,7 @@ extension AppViewModel {
             return false
         }
         if key == "[" { goBack(pane: activePane); return true }
+        if key == "k" || code == 40 { presentNetworkConnectSheet(); return true }
         if key == "f" || code == 3 { focusWorkspaceSearchField(); return true }
         if key == "a" || code == 0 { selectAllInActivePane(); return true }
         if key == "c" || code == 8 { copySelectionToWorkspaceClipboard(cut: false); return true }

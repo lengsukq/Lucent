@@ -97,6 +97,7 @@ extension AppViewModel {
         let dirPath = dirURL.standardizedFileURL.path
         let mediaFilter = state.mediaFilter
         let includeHidden = state.showHidden
+        let isNetworkMount = state.volumeSummary?.formatKind.isNetwork == true
         mutatePane(pane) { $0.isSearchingSubfolders = true }
 
         let task = Task { [weak self] in
@@ -108,6 +109,8 @@ extension AppViewModel {
                     queryText: query,
                     mediaFilter: mediaFilter,
                     includeHidden: includeHidden,
+                    maxDepth: isNetworkMount ? 3 : 7,
+                    maxVisitedNodes: isNetworkMount ? 4_000 : 50_000,
                     limit: 260
                 )
             }.value

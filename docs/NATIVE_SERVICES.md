@@ -20,6 +20,7 @@
 | 本地完整性备份与 WebDAV 云同步 | `CryptoKit` (`AES.GCM`, `SHA256`) + `Compression` (LZFSE) + `Foundation.URLSession` (RFC 4918) | 生成 LZFSE 压缩与 `SHA-256` 校验的 `.lucentbackup` v2 归档，`LocalSecretVault` (`LCNTVLT2`) 安全存密并原生直连坚果云/Nextcloud/Synology NAS/Alist WebDAV |
 | 剪贴板监听与隐私排除 | `AppKit.NSPasteboard.general` (`changeCount` + `concealedTypes`) | 自动跳过密码管理器标记数据并在条目淘汰时删除对应缓存图片 |
 | 端口、文件事件、卷与多格式媒体预览 | `/usr/sbin/lsof` / `CoreServices.FSEventStream` / `Darwin.statfs` / `ImageIO` / `AVKit.AVPlayerView` / `PDFKit` | 文件索引与插件目录实时增量监听、硬件加速解码与无损看图 |
+| 文件台局域网与跨子网互联 | `NetFS` (`NetFSMountURLAsync` / `NetFSMountURLCancel` / `NetFSCopyURLForRemountingVolume`) + `FileManager.unmountVolume` + `Network.NWBrowser` + `dnssd` + POSIX 非阻塞 TCP 探测 | 零第三方依赖软挂载 `SMB / WebDAV / NFS`、同网段 Bonjour 按需发现、多网卡与 `utun`/VPN 跨子网 CIDR 探测及 `LocalSecretVault` 加密书签 |
 
 ## 选型红线
 

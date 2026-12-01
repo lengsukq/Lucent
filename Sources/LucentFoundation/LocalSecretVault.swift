@@ -20,9 +20,10 @@ public enum LucentAppPaths {
     public static let pluginsKeychainService = "app.lucent.macos.plugins"
     public static let webdavKeychainService = "app.lucent.macos.webdav"
     public static let lumaLinkKeychainService = "app.lucent.macos.lumalink"
+    public static let networkSharesKeychainService = "app.lucent.macos.network-shares"
 
     public static let primaryVaultServices: Set<String> = [
-        pluginsKeychainService, webdavKeychainService, lumaLinkKeychainService
+        pluginsKeychainService, webdavKeychainService, lumaLinkKeychainService, networkSharesKeychainService
     ]
 
     public static func defaultAppSupportDirectory() -> URL {

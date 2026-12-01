@@ -76,6 +76,10 @@ struct WorkspaceTopToolbar: View {
                 Button("新建目录") { viewModel.beginCreateFolder(in: viewModel.activePane) }
                     .buttonStyle(GlassPillButtonStyle()).help("在此目录新建文件夹 (⇧⌘N)")
                 Button("批量重命名") { viewModel.showBatchRenameSheet = true }.buttonStyle(GlassPillButtonStyle())
+                Button { viewModel.presentNetworkConnectSheet() } label: {
+                    Label("局域网 (⌘K)", systemImage: "network")
+                }
+                .buttonStyle(GlassPillButtonStyle()).help("发现局域网与跨子网主机，挂载 SMB / WebDAV / NFS 共享 (⌘K)")
                 Button("秒搜目录") { viewModel.openQuickDirectorySearchFromWorkspace() }
                     .buttonStyle(GlassPillButtonStyle()).help("在快捷台中秒搜此目录 (⌥⌘F)")
 
@@ -92,97 +96,6 @@ struct WorkspaceTopToolbar: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .liquidGlassCard(cornerRadius: LiquidRadii.bento)
-    }
-}
-
-private struct LocationSidebarView: View {
-    @ObservedObject var viewModel: AppViewModel
-    @ObservedObject private var workspace: WorkspaceStore
-
-    init(viewModel: AppViewModel) {
-        self.viewModel = viewModel
-        self._workspace = ObservedObject(wrappedValue: viewModel.workspace)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("位置与磁盘")
-                    .font(.subheadline.weight(.bold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button { viewModel.refreshLocations() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderless)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(viewModel.locations) { item in
-                        let isActive = viewModel.activePaneState.currentDirectory.standardizedFileURL.path == item.url.standardizedFileURL.path
-                        Button {
-                            viewModel.navigate(pane: viewModel.activePane, to: item.url)
-                        } label: {
-                            HStack(alignment: .center, spacing: 9) {
-                                SquircleBadge(
-                                    symbol: item.kind.symbolName,
-                                    topColor: item.kind == .external ? .orange : .cyan,
-                                    bottomColor: item.kind == .external ? .red : .blue,
-                                    size: 26
-                                )
-                                VStack(alignment: .leading, spacing: 1.5) {
-                                    Text(item.name)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(LiquidColors.textPrimary)
-                                        .lineLimit(1)
-                                    if let vol = item.volumeSummary {
-                                        Text(vol.formatKind.badgeText)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(vol.formatKind == .ntfsReadOnly ? .orange : .secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 2)
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 6)
-                            .background(isActive ? LiquidColors.highlightGlow : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text("宿主机工具链")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                ToolRow(label: "ntfs-3g", available: viewModel.toolingStatus.ntfs3gPath != nil)
-                ToolRow(label: "ffmpeg", available: viewModel.toolingStatus.ffmpegPath != nil)
-                ToolRow(label: "ffprobe", available: viewModel.toolingStatus.ffprobePath != nil)
-            }
-        }
-        .padding(11)
-        .liquidGlassCard(cornerRadius: LiquidRadii.bento)
-    }
-}
-
-private struct ToolRow: View {
-    let label: String
-    let available: Bool
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Text(label).font(.caption2.monospaced()).lineLimit(1)
-            Spacer(minLength: 4)
-            Text(available ? "已就绪" : "未安装")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(available ? .green : .secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
     }
 }
 
@@ -214,6 +127,8 @@ private struct FilePaneView: View {
                 }
                 .padding(8)
                 .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
+            } else if let summary = state.volumeSummary, summary.formatKind.isNetwork {
+                networkVolumeBanner(summary)
             }
             if let diag = state.diagnostic {
                 Text("\(diag.title)：\(diag.reason) \(diag.nextStep)")
@@ -238,6 +153,26 @@ private struct FilePaneView: View {
                     .strokeBorder(Color.accentColor.opacity(0.48), lineWidth: 1.4)
             }
         }
+    }
+
+    private func networkVolumeBanner(_ summary: VolumeSummary) -> some View {
+        let alreadyPinned = workspace.mountedBookmarkPaths.values.contains(summary.mountPath)
+        return HStack(spacing: 8) {
+            Image(systemName: "externaldrive.connected.to.line.below.fill").foregroundStyle(.teal)
+            Text("\(summary.formatKind.badgeText) 网络共享（\(summary.mountSource ?? summary.mountPath)）· 软挂载保护")
+                .font(.caption2)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if !alreadyPinned {
+                Button("收藏") { viewModel.pinMountedNetworkVolume(summary) }
+                    .buttonStyle(GlassPillButtonStyle(compact: true))
+            }
+            Button("推出") { viewModel.unmountNetworkVolume(at: URL(fileURLWithPath: summary.mountPath, isDirectory: true)) }
+                .buttonStyle(GlassPillButtonStyle(compact: true))
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
     }
 
     private var categoryFilterStrip: some View {

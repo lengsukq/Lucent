@@ -170,7 +170,7 @@ enum EverythingScope: Hashable, Identifiable {
         let home = fm.homeDirectoryForCurrentUser
         switch self {
         case .allVolumes:
-            let externals = volumes.filter { $0.formatKind != .smb }.map { URL(fileURLWithPath: $0.mountPath) }
+            let externals = volumes.filter { !$0.formatKind.isNetwork }.map { URL(fileURLWithPath: $0.mountPath) }
             return [home] + externals
         case .quickUserFolders:
             let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Desktop")

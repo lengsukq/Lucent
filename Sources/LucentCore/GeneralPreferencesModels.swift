@@ -93,9 +93,9 @@ public enum PersistedEverythingScope: Codable, Sendable, Hashable, Equatable {
 
         switch self {
         case .allVolumes:
-            let nonSMB = externals.filter { $0.formatKind != .smb }
-            let fastRaw = [home] + nonSMB.filter { !VolumeInspector.isSlowOrRemoteVolume($0) }.map { URL(fileURLWithPath: $0.mountPath) }
-            let slowRaw = nonSMB.filter { VolumeInspector.isSlowOrRemoteVolume($0) }.map { URL(fileURLWithPath: $0.mountPath) }
+            let nonNetwork = externals.filter { !$0.formatKind.isNetwork }
+            let fastRaw = [home] + nonNetwork.filter { !VolumeInspector.isSlowOrRemoteVolume($0) }.map { URL(fileURLWithPath: $0.mountPath) }
+            let slowRaw = nonNetwork.filter { VolumeInspector.isSlowOrRemoteVolume($0) }.map { URL(fileURLWithPath: $0.mountPath) }
             let fast = filterValid(fastRaw)
             let slow = filterValid(slowRaw)
             return (fast, slow, fast + slow)

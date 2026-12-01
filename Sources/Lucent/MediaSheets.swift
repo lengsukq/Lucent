@@ -99,6 +99,7 @@ struct WorkspaceHostView: View {
         }
         .background { WorkspaceKeyShortcutBridgeView(viewModel: viewModel).frame(width: 0, height: 0) }
         .sheet(isPresented: $workspace.showBatchRenameSheet) { BatchRenameSheet(viewModel: viewModel) }
+        .sheet(isPresented: $workspace.showNetworkConnectSheet) { WorkspaceNetworkConnectSheet(viewModel: viewModel) }
         .sheet(
             isPresented: Binding(get: { prompt.isPresented }, set: { if !$0 { prompt.dismiss() } })
         ) {

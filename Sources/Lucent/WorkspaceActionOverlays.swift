@@ -261,6 +261,7 @@ final class ShortcutMonitorNSView: NSView {
               targetWindow.attachedSheet == nil,
               let vm = viewModel,
               !vm.showBatchRenameSheet,
+              !vm.workspace.showNetworkConnectSheet,
               !vm.workspacePrompt.isPresented else { return event }
         if let responder = targetWindow.firstResponder, responder is NSText || responder is NSTextField {
             return event

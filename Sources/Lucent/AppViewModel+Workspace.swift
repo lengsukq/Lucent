@@ -51,6 +51,7 @@ extension AppViewModel {
                 homeSummary: detected.homeSummary,
                 volumes: detected.volumes.filter { $0.mountPath != "/" }
             )
+            self.refreshNetworkBookmarkMountStates(volumes: detected.volumes)
         }
     }
 
@@ -75,7 +76,7 @@ extension AppViewModel {
         }
         for volume in volumes {
             let url = URL(fileURLWithPath: volume.mountPath)
-            let kind: LocationKind = volume.formatKind == .smb ? .network : .external
+            let kind: LocationKind = volume.formatKind.isNetwork ? .network : .external
             items.append(LocationItem(name: volume.name, url: url, kind: kind, volumeSummary: volume))
         }
         return items
@@ -155,6 +156,7 @@ extension AppViewModel {
     func ensureWorkspaceLoaded() {
         guard !hasLoadedWorkspace else { return }
         hasLoadedWorkspace = true
+        loadNetworkShareConfig()
         refreshLocations()
         refreshDirectory(pane: .left)
         refreshDirectory(pane: .right)
@@ -165,6 +167,9 @@ extension AppViewModel {
         workspaceRuntime.cancelAllTasks()
         previewState = .empty; selectedEntry = nil; selectedEntryIDs = []
         selectionAnchorID = nil; activeDragURLs = []; workspacePrompt.dismiss()
+        workspace.showNetworkConnectSheet = false
+        workspace.editingNetworkBookmark = nil
+        workspace.mountingBookmarkID = nil
         directoryCache.trimKeepingRecent(16)
         WorkspaceThumbnailCache.shared.clearAll()
         WorkspaceSidePreviewCache.clearAll()

@@ -39,6 +39,10 @@ public final class WorkspaceDirectoryCache: @unchecked Sendable {
         cached: CachedDirectorySnapshot,
         maxFreshAge: TimeInterval = 5
     ) -> Bool {
+        // Avoid synchronous POSIX `stat()` on `@MainActor` for remote mounts; rely on TTL-only check.
+        if cached.volumeSummary?.formatKind.isNetwork == true {
+            return Date().timeIntervalSince(cached.cachedAt) > max(maxFreshAge, 8)
+        }
         if Date().timeIntervalSince(cached.cachedAt) > maxFreshAge { return true }
         if let currentMTime = DirectoryScanner.directoryModificationDate(at: directoryURL),
            cached.directoryMTime != currentMTime {

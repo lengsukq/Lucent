@@ -46,6 +46,8 @@ final class WorkspaceRuntimeState {
     var leftSearchTask: Task<Void, Never>?
     var rightSearchTask: Task<Void, Never>?
     var locationRefreshTask: Task<Void, Never>?
+    var networkMountTask: Task<Void, Never>?
+    var networkMountMatchTask: Task<Void, Never>?
     var volumeObservers: [NSObjectProtocol] = []
 
     func replaceDirectoryTask(_ task: Task<Void, Never>?, for pane: PaneSide) {
@@ -74,6 +76,8 @@ final class WorkspaceRuntimeState {
         leftSearchTask?.cancel(); leftSearchTask = nil
         rightSearchTask?.cancel(); rightSearchTask = nil
         locationRefreshTask?.cancel(); locationRefreshTask = nil
+        networkMountTask?.cancel(); networkMountTask = nil
+        networkMountMatchTask?.cancel(); networkMountMatchTask = nil
     }
 
     func removeVolumeObservers() {
