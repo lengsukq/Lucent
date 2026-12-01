@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 private final class DocumentReaderState: ObservableObject {
     @Published var activeURL: URL?
+    @Published var playlistURLs: [URL] = []
     @Published var rawText: String = ""
     @Published var blocks: [MarkdownBlock] = []
     @Published var headings: [MarkdownHeadingItem] = []
@@ -12,10 +13,38 @@ private final class DocumentReaderState: ObservableObject {
     @Published var showRawSource: Bool = false
     @Published var showOutline: Bool = true
     @Published var fontSize: CGFloat = 14
+    var onTitleChange: ((String) -> Void)?
+    private var siblingTask: Task<Void, Never>?
+
+    func configure(initialURL: URL, providedSiblings: [URL]) {
+        let canonical = initialURL.standardizedFileURL
+        let clean = providedSiblings.map(\.standardizedFileURL)
+        if clean.count > 1 {
+            playlistURLs = clean
+        } else {
+            playlistURLs = [canonical]
+            siblingTask?.cancel()
+            siblingTask = Task { [weak self] in
+                let scanned = await Task.detached(priority: .utility) {
+                    MediaClassifier.siblingMediaURLs(around: canonical, matching: [.markdown, .text])
+                }.value
+                guard !Task.isCancelled, let self, scanned.count > 1 else { return }
+                self.playlistURLs = scanned.map(\.standardizedFileURL)
+            }
+        }
+        load(url: canonical)
+    }
+
+    func stop() {
+        siblingTask?.cancel()
+        siblingTask = nil
+    }
 
     func load(url: URL) {
-        activeURL = url
-        let (content, truncated) = MediaClassifier.loadDocumentText(at: url, maxBytes: 262_144)
+        let target = url.standardizedFileURL
+        activeURL = target
+        onTitleChange?(target.lastPathComponent)
+        let (content, truncated) = MediaClassifier.loadDocumentText(at: target, maxBytes: 262_144)
         rawText = content
         isTruncated = truncated
         if MediaClassifier.classify(url: url, isDirectory: false) == .markdown {
@@ -30,12 +59,12 @@ private final class DocumentReaderState: ObservableObject {
         }
     }
 
-    func stepSibling(by delta: Int, in siblings: [URL], fallback: URL) {
-        guard siblings.count > 1 else { return }
+    func stepSibling(by delta: Int, fallback: URL) {
+        guard playlistURLs.count > 1 else { return }
         let current = activeURL ?? fallback
-        let idx = siblings.firstIndex(of: current) ?? 0
-        let next = (idx + delta + siblings.count) % siblings.count
-        load(url: siblings[next])
+        let idx = playlistURLs.firstIndex(of: current) ?? 0
+        let next = (idx + delta + playlistURLs.count) % playlistURLs.count
+        load(url: playlistURLs[next])
     }
 }
 
@@ -43,18 +72,26 @@ struct DocumentReaderWindowView: View {
     let initialURL: URL
     let siblingURLs: [URL]
     let windowKey: String
+    var onTitleChange: ((String) -> Void)? = nil
     let onClose: () -> Void
     @StateObject private var state = DocumentReaderState()
 
-    private var currentURL: URL { state.activeURL ?? initialURL }
+    private var currentURL: URL { state.activeURL ?? initialURL.standardizedFileURL }
     private var isMarkdown: Bool {
         MediaClassifier.classify(url: currentURL, isDirectory: false) == .markdown
     }
 
     var body: some View {
+        let indexLabel: String = {
+            guard state.playlistURLs.count > 1,
+                  let idx = state.playlistURLs.firstIndex(of: currentURL) else {
+                return currentURL.lastPathComponent
+            }
+            return "\(currentURL.lastPathComponent) · \(idx + 1)/\(state.playlistURLs.count)"
+        }()
         SecondaryWindowScaffold(
             title: isMarkdown ? "Markdown 阅读器" : "代码与文本阅读",
-            subtitle: currentURL.lastPathComponent,
+            subtitle: indexLabel,
             symbol: isMarkdown ? "text.document.fill" : "doc.plaintext",
             pinWindowKey: windowKey
         ) {
@@ -65,7 +102,20 @@ struct DocumentReaderWindowView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 580)
-        .onAppear { state.load(url: initialURL) }
+        .mediaFileDropTarget(
+            allowedKinds: MediaDropExtractor.documentKinds,
+            symbol: "doc.plaintext.fill",
+            message: "松手立即阅读"
+        ) { urls in
+            if let first = urls.first {
+                state.configure(initialURL: first, providedSiblings: urls.count > 1 ? urls : [])
+            }
+        }
+        .onAppear {
+            state.onTitleChange = onTitleChange
+            state.configure(initialURL: initialURL, providedSiblings: siblingURLs)
+        }
+        .onDisappear { state.stop() }
     }
 
     private var toolbarStrip: some View {
@@ -76,9 +126,19 @@ struct DocumentReaderWindowView: View {
                 Text(currentURL.path).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if siblingURLs.count > 1 {
-                Button("上一篇") { state.stepSibling(by: -1, in: siblingURLs, fallback: initialURL) }.buttonStyle(GlassPillButtonStyle())
-                Button("下一篇") { state.stepSibling(by: 1, in: siblingURLs, fallback: initialURL) }.buttonStyle(GlassPillButtonStyle())
+            if state.playlistURLs.count > 1 {
+                Button { state.stepSibling(by: -1, fallback: initialURL) } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .buttonStyle(GlassPillButtonStyle())
+                .keyboardShortcut("[", modifiers: .command)
+                .help("上一篇 (⌘[)")
+                Button { state.stepSibling(by: 1, fallback: initialURL) } label: {
+                    Image(systemName: "chevron.right")
+                }
+                .buttonStyle(GlassPillButtonStyle())
+                .keyboardShortcut("]", modifiers: .command)
+                .help("下一篇 (⌘])")
             }
             if isMarkdown {
                 Button(state.showOutline ? "隐藏大纲" : "大纲") { state.showOutline.toggle() }.buttonStyle(GlassPillButtonStyle())
@@ -106,6 +166,7 @@ struct DocumentReaderWindowView: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        Color.clear.frame(height: 0).id("doc-top-anchor")
                         if state.isTruncated {
                             Text("提示：文档超过 256 KB，为保障零卡顿与低内存仅加载前 256 KB。")
                                 .font(.caption2)
@@ -123,6 +184,9 @@ struct DocumentReaderWindowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .liquidGlassCard(cornerRadius: LiquidRadii.card, solidReadable: true)
+                .onChange(of: state.activeURL) { _, _ in
+                    proxy.scrollTo("doc-top-anchor", anchor: .top)
+                }
             }
         }
     }
