@@ -111,18 +111,28 @@ extension AppViewModel {
 
     func openMediaWindow(for url: URL, kind: PreviewMediaKind, siblings: [URL]? = nil, pinOnTop: Bool = false) {
         PreviewPlaybackRegistry.shared.pauseAll()
+        let provided = siblings ?? []
         switch kind {
         case .markdown, .text:
-            openRoute(.documentReader(url, siblings ?? MediaClassifier.siblingMediaURLs(around: url, matching: [.markdown, .text])))
+            openRoute(.documentReader(url, provided))
         case .image:
-            openRoute(.imageViewer(url, siblings ?? MediaClassifier.siblingMediaURLs(around: url, matching: [.image]), pinOnTop))
-        case .video:
-            openRoute(.videoPlayer(url, siblings ?? MediaClassifier.siblingMediaURLs(around: url, matching: [.video]), pinOnTop))
-        case .audio:
-            openRoute(.videoPlayer(url, siblings ?? MediaClassifier.siblingMediaURLs(around: url, matching: [.audio]), pinOnTop))
+            openRoute(.imageViewer(url, provided, pinOnTop))
+        case .video, .audio:
+            openRoute(.videoPlayer(url, provided, pinOnTop))
         default:
             NSWorkspace.shared.open(url)
             if !isOverlayPinned { onHideOverlayRequest?() }
+        }
+    }
+
+    @MainActor
+    static func openExternalMedia(_ url: URL) {
+        PreviewPlaybackRegistry.shared.pauseAll()
+        let iinaURL = URL(fileURLWithPath: "/Applications/IINA.app")
+        if FileManager.default.fileExists(atPath: iinaURL.path) {
+            NSWorkspace.shared.open([url], withApplicationAt: iinaURL, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
         }
     }
 

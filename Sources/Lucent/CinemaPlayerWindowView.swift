@@ -7,8 +7,10 @@ struct CinemaVideoPlayerSheet: View {
     let initialURL: URL
     let siblingURLs: [URL]
     let windowKey: String
+    var onTitleChange: ((String) -> Void)? = nil
     let onClose: () -> Void
     @StateObject private var state = CinemaPlayerController()
+    @StateObject private var dropUI = MediaDropTargetState()
     @ObservedObject private var windowPins = WindowLevelStore.shared
 
     private var activeURL: URL { state.currentURL ?? initialURL }
@@ -17,7 +19,7 @@ struct CinemaVideoPlayerSheet: View {
         state.metadata?.isAudioOnly == true || MediaClassifier.classify(url: activeURL, isDirectory: false) == .audio
     }
     private var hudVisible: Bool {
-        isAudioTrack || state.showHUD || state.isLoading || state.errorReason != nil || state.showEpisodeDrawer || state.showShortcutPopover
+        isAudioTrack || state.showHUD || state.isLoading || state.errorReason != nil || state.showShortcutPopover || state.isHoveringTopHUD
     }
 
     var body: some View {
@@ -26,7 +28,15 @@ struct CinemaVideoPlayerSheet: View {
             if let player = state.player {
                 CinemaPlayerNSView(
                     player: player,
+                    hudVisible: hudVisible,
                     onMouseActivity: { state.pokeHUD() },
+                    onMouseExitedWindow: { state.handleMouseExitedWindow() },
+                    onDropHighlight: { dropUI.isTargeted = $0 },
+                    onDropMediaURLs: { urls in
+                        if let first = urls.first {
+                            state.configureAndLoad(initialURL: first, providedSiblings: urls.count > 1 ? urls : [], startCompact: isCompact)
+                        }
+                    },
                     onCommand: { cmd, win in state.handleKeyboardCommand(cmd, window: win, onClose: onClose) }
                 )
                 .ignoresSafeArea()
@@ -49,11 +59,29 @@ struct CinemaVideoPlayerSheet: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
             VStack(spacing: 0) {
-                if hudVisible { topHUDBar.transition(.opacity.combined(with: .move(edge: .top))) }
+                if hudVisible {
+                    topHUDBar
+                        .transition(.opacity)
+                }
                 if let osd = state.osdMessage {
                     PlayerOSDToastView(text: osd)
                         .padding(.top, hudVisible ? 6 : 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+                if let resumeAt = state.resumeBannerSeconds, !state.isLoading, state.errorReason == nil {
+                    Button { state.restartFromBeginning() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.arrow.circlepath").font(.caption2.weight(.bold)).foregroundStyle(.cyan)
+                            Text("已续播 \(state.formatClock(resumeAt)) · 点此从头")
+                                .font(.caption2.monospacedDigit().weight(.semibold)).foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 5.5)
+                        .background(Color.black.opacity(0.76), in: Capsule())
+                        .overlay { Capsule().strokeBorder(Color.cyan.opacity(0.5), lineWidth: 0.8) }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 Spacer(minLength: 0)
                 if state.isNonUnitSpeed {
@@ -66,11 +94,25 @@ struct CinemaVideoPlayerSheet: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .ignoresSafeArea(.container, edges: .top)
+            .padding(.trailing, (state.showEpisodeDrawer && !isCompact) ? 280 : 0)
         }
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
         .preferredColorScheme(.dark)
         .frame(minWidth: 460, minHeight: 260)
-        .onAppear { state.configureAndLoad(initialURL: initialURL, providedSiblings: siblingURLs, startCompact: isCompact) }
+        .mediaFileDropTarget(
+            allowedKinds: MediaDropExtractor.videoAndAudioKinds,
+            symbol: "film.fill",
+            message: "松手即刻播放",
+            externalHighlight: dropUI.isTargeted
+        ) { urls in
+            if let first = urls.first {
+                state.configureAndLoad(initialURL: first, providedSiblings: urls.count > 1 ? urls : [], startCompact: isCompact)
+            }
+        }
+        .onAppear {
+            state.onTitleChange = onTitleChange
+            state.configureAndLoad(initialURL: initialURL, providedSiblings: siblingURLs, startCompact: isCompact)
+        }
         .onDisappear { state.stop(); _ = onClose }
     }
 
@@ -120,6 +162,7 @@ struct CinemaVideoPlayerSheet: View {
         }
         .padding(.leading, 78).padding(.trailing, 14).padding(.top, 9).padding(.bottom, 16)
         .background(LinearGradient(colors: [Color.black.opacity(0.84), Color.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom))
+        .onHover { state.setTopHUDHovered($0) }
     }
 
     private func topHUDControls(playlistCount: Int, compactLabels: Bool) -> some View {
@@ -132,6 +175,8 @@ struct CinemaVideoPlayerSheet: View {
             if playlistCount > 1 && !isCompact { CinemaCapsuleButton(symbol: "forward.end.fill", helpText: "下一首/集 (N / ⇧→)") { state.stepEpisode(by: 1) } }
             if !isCompact {
                 rateMenuButton
+                if state.audioTracks.count > 1 { audioTrackMenuButton }
+                if !state.subtitleTracks.isEmpty { subtitleTrackMenuButton }
                 if state.isNonUnitSpeed {
                     CinemaCapsuleButton(symbol: "arrow.counterclockwise", label: "1×", active: true, helpText: "一键还原 1.0× 原速 (R)") { state.resetRate() }
                 }
@@ -176,6 +221,47 @@ struct CinemaVideoPlayerSheet: View {
             .overlay { Capsule().strokeBorder(nonUnit ? Color.cyan.opacity(0.65) : Color.white.opacity(0.18), lineWidth: 0.8) }
         }
         .menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var audioTrackMenuButton: some View {
+        Menu {
+            ForEach(state.audioTracks) { track in
+                Button { state.selectAudioTrack(index: track.id) } label: {
+                    if state.selectedAudioOptionIndex == track.id { Label(track.title, systemImage: "checkmark") }
+                    else { Text(track.title) }
+                }
+            }
+        } label: {
+            Image(systemName: "waveform.and.mic")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(Color.white.opacity(0.13), in: Capsule())
+                .overlay { Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7) }
+        }
+        .menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: true, vertical: false).help("切换音轨")
+    }
+
+    private var subtitleTrackMenuButton: some View {
+        let activeSub = (state.selectedSubtitleOptionIndex ?? -1) >= 0
+        return Menu {
+            Button { state.selectSubtitleTrack(index: nil) } label: {
+                if !activeSub { Label("关闭字幕", systemImage: "checkmark") } else { Text("关闭字幕") }
+            }
+            Divider()
+            ForEach(state.subtitleTracks) { track in
+                Button { state.selectSubtitleTrack(index: track.id) } label: {
+                    if state.selectedSubtitleOptionIndex == track.id { Label(track.title, systemImage: "checkmark") }
+                    else { Text(track.title) }
+                }
+            }
+        } label: {
+            Image(systemName: activeSub ? "captions.bubble.fill" : "captions.bubble")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(activeSub ? Color.cyan.opacity(0.32) : Color.white.opacity(0.13), in: Capsule())
+                .overlay { Capsule().strokeBorder(activeSub ? Color.cyan.opacity(0.55) : Color.white.opacity(0.18), lineWidth: 0.7) }
+        }
+        .menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: true, vertical: false).help("切换字幕")
     }
 
     private var shortcutHelpButton: some View {

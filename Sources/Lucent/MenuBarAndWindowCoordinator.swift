@@ -12,7 +12,8 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
     var windowBaseTitles: [String: String] = [:]
     var pluginPanelControllers: [String: PluginFloatingPanelController] = [:]
     var isShuttingDown = false
-    private var docWindowOrder: [String] = []
+    var docWindowOrder: [String] = []
+    var videoWindowOrder: [String] = []
     private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     init(viewModel: AppViewModel) {
@@ -132,7 +133,9 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
     func handleDockReopen() {
         if !windows.isEmpty {
             for win in windows.values where win.isMiniaturized { win.deminiaturize(nil) }
-            let preferred = windows["workspace"] ?? windows["videoPlayer"] ?? windows.values.first
+            let preferred = windows["workspace"]
+                ?? windows.first(where: { $0.key.hasPrefix("video:") })?.value
+                ?? windows.values.first
             preferred?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
             return
         }
@@ -189,25 +192,9 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
             viewModel.activePluginSettingsID = pluginID; viewModel.activeSettingsSection = .pluginDetail; presentSettingsWindow()
         case .pluginPanel(let req, let seedPayload):
             openPluginFloatingPanel(request: req, seedPayload: seedPayload, activateApp: true)
-        case .documentReader(let url, let siblings):
-            let key = "doc:\(url.standardizedFileURL.path)"
-            presentWindow(key: key, title: "文档阅读 · \(url.lastPathComponent)", size: NSSize(width: 920, height: 660), isDocumentSlot: true) {
-                DocumentReaderWindowView(initialURL: url, siblingURLs: siblings, windowKey: key) { [weak self] in self?.closeAnimated(key: key) }
-            }
-        case .imageViewer(let url, let siblings, let pinOnTop):
-            let key = "img:\(url.standardizedFileURL.path)"
-            presentWindow(key: key, title: "只读看图 · \(url.lastPathComponent)", size: NSSize(width: 880, height: 640), isDocumentSlot: true, pinOnTop: pinOnTop) {
-                ReadOnlyImageViewerSheet(initialURL: url, siblingURLs: siblings, windowKey: key) { [weak self] in self?.closeAnimated(key: key) }
-            }
-        case .videoPlayer(let url, let siblings, let pinOnTop):
-            presentWindow(key: "videoPlayer", title: "影院播片 · \(url.lastPathComponent)", size: NSSize(width: 1080, height: 660), darkCinema: true, pinOnTop: pinOnTop) {
-                CinemaVideoPlayerSheet(initialURL: url, siblingURLs: siblings, windowKey: "videoPlayer") { [weak self] in self?.closeAnimated(key: "videoPlayer") }
-            }
+        case .documentReader, .imageViewer, .videoPlayer:
+            openMediaRoute(route)
         }
-    }
-
-    private func closeAnimated(key: String) {
-        if let win = windows[key] { WindowMotionAnimator.closeWindowAnimated(win) }
     }
 
     private func presentSettingsWindow() {
@@ -220,7 +207,7 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
 
     func presentWindow<Content: View>(
         key: String, title: String, size: NSSize, minSize: NSSize? = nil,
-        isDocumentSlot: Bool = false, darkCinema: Bool = false, pinOnTop: Bool = false,
+        cascadeStep: Int = 0, darkCinema: Bool = false, pinOnTop: Bool = false,
         activateApp: Bool = true, @ViewBuilder content: () -> Content
     ) {
         let hosting = NSHostingView(rootView: LocalizedRootContainer { content() })
@@ -239,10 +226,6 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
             if activateApp { NSApp.activate(ignoringOtherApps: true) }
             return
         }
-        if isDocumentSlot {
-            docWindowOrder.append(key)
-            while docWindowOrder.count > 6 { windows[docWindowOrder.removeFirst()]?.close() }
-        }
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: size.width, height: size.height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -253,8 +236,9 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
         applyAppearance(to: window, darkCinema: darkCinema)
         window.isReleasedWhenClosed = false; window.delegate = self
         if let vis = ScreenTopologyAndWindowMatcher.activeCursorScreen()?.visibleFrame {
-            let x = vis.midX - size.width / 2
-            let y = vis.midY - size.height / 2
+            let offset = CGFloat(cascadeStep % 6) * 28
+            let x = vis.midX - size.width / 2 + offset
+            let y = vis.midY - size.height / 2 - offset
             window.setFrameOrigin(NSPoint(
                 x: max(vis.minX + 12, min(x, vis.maxX - size.width - 12)),
                 y: max(vis.minY + 12, min(y, vis.maxY - size.height - 12))
@@ -288,6 +272,7 @@ final class MenuBarAndWindowCoordinator: NSObject, NSWindowDelegate {
         }
         windows.removeValue(forKey: key); windowBaseTitles.removeValue(forKey: key)
         docWindowOrder.removeAll { $0 == key }
+        videoWindowOrder.removeAll { $0 == key }
         WindowLevelStore.shared.detach(key: key)
         closedWindow.delegate = nil; closedWindow.contentView = nil
         if key == "workspace" { viewModel.releaseWorkspaceMemory() }

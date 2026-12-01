@@ -22,16 +22,32 @@ final class CinemaPlayerController: ObservableObject {
     @Published var showEpisodeDrawer: Bool = false
     @Published var showShortcutPopover: Bool = false
     @Published var osdMessage: String?
+    @Published var resumeBannerSeconds: Double?
+    @Published var audioTracks: [CinemaMediaTrackOption] = []
+    @Published var selectedAudioOptionIndex: Int?
+    @Published var subtitleTracks: [CinemaMediaTrackOption] = []
+    @Published var selectedSubtitleOptionIndex: Int? = -1
 
-    private var tempRemuxURL: URL?
-    private var loadTask: Task<Void, Never>?
-    private var loadingDelayTask: Task<Void, Never>?
-    private var hudHideTask: Task<Void, Never>?
-    private var osdHideTask: Task<Void, Never>?
-    private var endObserver: NSObjectProtocol?
-    private var playerCancellables = Set<AnyCancellable>()
+    @Published var isHoveringTopHUD: Bool = false
+    var playbackSession: VideoPlaybackSessionHandle?
+    var loadTask: Task<Void, Never>?
+    var siblingScanTask: Task<Void, Never>?
+    var loadingDelayTask: Task<Void, Never>?
+    var hudHideTask: Task<Void, Never>?
+    var osdHideTask: Task<Void, Never>?
+    var resumeBannerTask: Task<Void, Never>?
+    var endObserver: NSObjectProtocol?
+    var playerCancellables = Set<AnyCancellable>()
+    var timeObserverToken: Any?
+    weak var observedPlayer: AVPlayer?
+    var audibleGroup: AVMediaSelectionGroup?
+    var legibleGroup: AVMediaSelectionGroup?
+    var streamBaseOffset: Double = 0
+    var knownMediaDuration: Double = 0
+    var pendingNativeResumeSeconds: Double?
     private var targetSeekBaseTime: Double?
     private var lastSeekTimestamp: TimeInterval = 0
+    var onTitleChange: ((String) -> Void)?
 
     var isNonUnitSpeed: Bool {
         PlayerRateHelper.isNonUnit(activeRate) || PlayerRateHelper.isNonUnit(preferredRate)
@@ -42,13 +58,25 @@ final class CinemaPlayerController: ObservableObject {
     }
 
     func configureAndLoad(initialURL: URL, providedSiblings: [URL], startCompact: Bool = false) {
-        let targetKind: PreviewMediaKind = MediaClassifier.classify(url: initialURL, isDirectory: false) == .audio ? .audio : .video
-        let resolvedList = providedSiblings.count > 1
-            ? providedSiblings.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            : MediaClassifier.siblingMediaURLs(around: initialURL, matching: [targetKind])
-        playlistURLs = resolvedList.isEmpty ? [initialURL] : resolvedList
-        showEpisodeDrawer = !startCompact && playlistURLs.count > 1
-        load(url: initialURL)
+        let canonical = initialURL.standardizedFileURL
+        let targetKind: PreviewMediaKind = MediaClassifier.classify(url: canonical, isDirectory: false) == .audio ? .audio : .video
+        let cleanSiblings = providedSiblings.map(\.standardizedFileURL)
+        if cleanSiblings.count > 1 {
+            playlistURLs = cleanSiblings.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            showEpisodeDrawer = !startCompact && playlistURLs.count > 1
+        } else {
+            playlistURLs = [canonical]
+            showEpisodeDrawer = false
+            siblingScanTask?.cancel()
+            siblingScanTask = Task { [weak self] in
+                let scanned = await Task.detached(priority: .utility) {
+                    MediaClassifier.siblingMediaURLs(around: canonical, matching: [targetKind])
+                }.value
+                guard !Task.isCancelled, let self, scanned.count > 1 else { return }
+                self.playlistURLs = scanned.map(\.standardizedFileURL)
+            }
+        }
+        load(url: canonical)
     }
 
     var filteredPlaylist: [(index: Int, url: URL)] {
@@ -58,12 +86,28 @@ final class CinemaPlayerController: ObservableObject {
         }
     }
 
-    func load(url: URL) {
+    func load(url: URL, requestedOffset: Double? = nil, ignoreSavedProgress: Bool = false) {
         PreviewPlaybackRegistry.shared.pauseAll()
+        if currentURL != nil, currentURL?.standardizedFileURL != url.standardizedFileURL {
+            checkpointProgress(flushImmediately: true)
+        }
         loadTask?.cancel(); loadingDelayTask?.cancel()
-        stopPlayerOnly(); cleanupTempFile()
-        currentURL = url; isLoading = false; errorReason = nil; metadata = nil
+        dismissResumeBanner()
+        stopPlayerOnly(); cleanupSession()
+        let canonicalURL = url.standardizedFileURL
+        currentURL = canonicalURL; isLoading = false; errorReason = nil; metadata = nil
+        audioTracks = []; subtitleTracks = []; selectedAudioOptionIndex = nil; selectedSubtitleOptionIndex = -1
+        audibleGroup = nil; legibleGroup = nil
         targetSeekBaseTime = nil; activeRate = preferredRate; showHUD = true
+        onTitleChange?(canonicalURL.lastPathComponent)
+
+        let savedResume = ignoreSavedProgress ? nil : PlaybackProgressStore.shared.resumableSeconds(for: canonicalURL)
+        let explicitOffset = max(0, requestedOffset ?? 0)
+        let isNative = VideoPlaybackCompat.isNativeAVFoundationContainer(canonicalURL)
+        let streamStartOffset = isNative ? 0 : (requestedOffset != nil ? explicitOffset : (savedResume ?? 0))
+        pendingNativeResumeSeconds = isNative ? (requestedOffset != nil ? explicitOffset : savedResume) : nil
+        streamBaseOffset = streamStartOffset
+        knownMediaDuration = 0
 
         loadingDelayTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(220))
@@ -72,22 +116,32 @@ final class CinemaPlayerController: ObservableObject {
         }
 
         loadTask = Task { [weak self] in
-            let resolved = await VideoPlaybackCompat.preparePlayback(for: url, allowFFmpegRemux: true)
+            let resolved = await VideoPlaybackCompat.preparePlayback(
+                for: canonicalURL, allowFFmpegRemux: true, startOffsetSeconds: streamStartOffset
+            )
             guard !Task.isCancelled, let self else {
-                if case .ready(_, _, let temp) = resolved, let temp { try? FileManager.default.removeItem(at: temp) }
+                if case .ready(_, _, let session) = resolved { session?.invalidate() }
                 return
             }
             self.loadingDelayTask?.cancel(); self.isLoading = false
             switch resolved {
-            case .ready(let item, let meta, let tempURL):
-                self.tempRemuxURL = tempURL; self.metadata = meta
+            case .ready(let item, let meta, let session):
+                self.playbackSession = session; self.metadata = meta
+                self.streamBaseOffset = meta.streamOffsetSeconds
+                self.knownMediaDuration = meta.durationSeconds
                 let avPlayer = AVPlayer(playerItem: item)
+                avPlayer.automaticallyWaitsToMinimizeStalling = false
+                self.applyAudioPreferences(to: avPlayer)
                 let launchRate = self.preferredRate > 0 ? self.preferredRate : 1.0
                 avPlayer.defaultRate = launchRate
                 self.installObservers(for: avPlayer, item: item)
+                self.installPeriodicProgressObserver(on: avPlayer)
                 self.player = avPlayer
                 avPlayer.playImmediately(atRate: launchRate)
                 self.activeRate = launchRate
+                if !isNative, let resumed = savedResume, requestedOffset == nil, resumed >= PlaybackProgressStore.minimumResumeSeconds {
+                    self.showResumeBanner(seconds: resumed)
+                }
                 self.scheduleHUDHide()
             case .unsupported(let reason):
                 self.errorReason = reason
@@ -123,7 +177,9 @@ final class CinemaPlayerController: ObservableObject {
         pokeHUD()
         guard let player else { return }
         if player.timeControlStatus == .playing || player.rate != 0 {
-            player.pause(); presentOSD(L10n.pick("已暂停", "Paused"))
+            player.pause()
+            checkpointProgress(flushImmediately: true)
+            presentOSD(L10n.pick("已暂停", "Paused"))
         } else {
             if let item = player.currentItem, item.duration.isNumeric,
                item.currentTime().seconds >= item.duration.seconds - 0.15 {
@@ -141,10 +197,15 @@ final class CinemaPlayerController: ObservableObject {
         pokeHUD()
         guard let player else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let base = (now - lastSeekTimestamp < 0.42 ? targetSeekBaseTime : nil) ?? max(0, player.currentTime().seconds)
-        let nextTarget = max(0, base + seconds)
-        targetSeekBaseTime = nextTarget; lastSeekTimestamp = now
-        PlayerRateHelper.seekPreservingState(player: player, targetSeconds: nextTarget, preferredRate: preferredRate)
+        let base = (now - lastSeekTimestamp < 0.42 ? targetSeekBaseTime : nil) ?? absoluteCurrentSeconds()
+        let nextAbsolute = max(0, base + seconds)
+        targetSeekBaseTime = nextAbsolute; lastSeekTimestamp = now
+        if !canSeekWithinCurrentBuffer(nextAbsolute) {
+            reloadLiveStream(atOffset: nextAbsolute)
+            return
+        }
+        let localTarget = max(0, nextAbsolute - streamBaseOffset)
+        PlayerRateHelper.seekPreservingState(player: player, targetSeconds: localTarget, preferredRate: preferredRate)
         presentOSD("\(seconds >= 0 ? "+" : "")\(Int(seconds))s")
     }
 
@@ -162,6 +223,7 @@ final class CinemaPlayerController: ObservableObject {
         if player.isMuted && delta > 0 { player.isMuted = false }
         let next = min(1.0, max(0.0, player.volume + delta))
         player.volume = next
+        PlaybackProgressStore.shared.saveAudioPreferences(volume: next, isMuted: player.isMuted, flushImmediately: false)
         presentOSD(L10n.pick("音量 \(Int((next * 100).rounded()))%", "Volume \(Int((next * 100).rounded()))%"))
     }
 
@@ -169,6 +231,7 @@ final class CinemaPlayerController: ObservableObject {
         pokeHUD()
         guard let player else { return }
         player.isMuted.toggle()
+        PlaybackProgressStore.shared.saveAudioPreferences(volume: player.volume, isMuted: player.isMuted, flushImmediately: false)
         presentOSD(player.isMuted ? L10n.pick("已静音", "Muted") : L10n.pick("取消静音", "Unmuted"))
     }
 
@@ -201,78 +264,37 @@ final class CinemaPlayerController: ObservableObject {
         scheduleHUDHide()
     }
 
+    func handleMouseExitedWindow() {
+        guard player?.timeControlStatus == .playing, !isHoveringTopHUD, !showShortcutPopover else { return }
+        scheduleHUDHide(after: 0.65)
+    }
+
+    func setTopHUDHovered(_ hovered: Bool) {
+        isHoveringTopHUD = hovered
+        if hovered {
+            pokeHUD()
+        } else {
+            scheduleHUDHide(after: 2.2)
+        }
+    }
+
     func toggleEpisodeDrawer() {
         withAnimation(.easeInOut(duration: 0.2)) { showEpisodeDrawer.toggle() }
         pokeHUD()
     }
 
     func openInExternalPlayer(fallback: URL) {
-        player?.pause(); PreviewPlaybackRegistry.shared.pauseAll()
-        let target = currentURL ?? fallback
-        let iinaURL = URL(fileURLWithPath: "/Applications/IINA.app")
-        if FileManager.default.fileExists(atPath: iinaURL.path) {
-            NSWorkspace.shared.open([target], withApplicationAt: iinaURL, configuration: NSWorkspace.OpenConfiguration())
-        } else {
-            NSWorkspace.shared.open(target)
-        }
+        checkpointProgress(flushImmediately: true)
+        player?.pause()
+        AppViewModel.openExternalMedia(currentURL ?? fallback)
     }
 
     func stop() {
+        checkpointProgress(flushImmediately: true)
+        siblingScanTask?.cancel(); siblingScanTask = nil
         loadTask?.cancel(); loadTask = nil; loadingDelayTask?.cancel(); loadingDelayTask = nil
         hudHideTask?.cancel(); hudHideTask = nil; osdHideTask?.cancel(); osdHideTask = nil
-        stopPlayerOnly(); cleanupTempFile()
-    }
-
-    private func presentOSD(_ text: String) {
-        osdMessage = text; osdHideTask?.cancel()
-        osdHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1150))
-            guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: 0.2)) { self.osdMessage = nil }
-        }
-    }
-
-    private func installObservers(for avPlayer: AVPlayer, item: AVPlayerItem) {
-        playerCancellables.removeAll()
-        avPlayer.publisher(for: \.rate, options: [.new]).receive(on: RunLoop.main).sink { [weak self] newRate in
-            guard let self else { return }
-            if newRate != 0 {
-                if abs(self.activeRate - newRate) > 0.005 { self.activeRate = newRate }
-                if newRate > 0 && newRate <= 3.0 && PlayerRateHelper.presets.contains(where: { abs($0 - newRate) < 0.02 }) {
-                    self.preferredRate = newRate
-                }
-            } else if self.activeRate < 0 || self.activeRate > 3.0 {
-                self.activeRate = self.preferredRate
-            }
-        }.store(in: &playerCancellables)
-
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.autoPlayNext, self.playlistURLs.count > 1 else { return }
-                self.stepEpisode(by: 1)
-            }
-        }
-    }
-
-    private func scheduleHUDHide() {
-        hudHideTask?.cancel()
-        hudHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.8))
-            guard !Task.isCancelled, let self else { return }
-            if self.player?.timeControlStatus == .playing && !self.showEpisodeDrawer && !self.showShortcutPopover {
-                withAnimation(.easeOut(duration: 0.28)) { self.showHUD = false }
-            }
-        }
-    }
-
-    private func stopPlayerOnly() {
-        playerCancellables.removeAll()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
-        player?.pause(); player?.replaceCurrentItem(with: nil); player = nil
-    }
-
-    private func cleanupTempFile() {
-        if let tempRemuxURL { try? FileManager.default.removeItem(at: tempRemuxURL); self.tempRemuxURL = nil }
+        resumeBannerTask?.cancel(); resumeBannerTask = nil
+        stopPlayerOnly(); cleanupSession()
     }
 }

@@ -10,6 +10,7 @@ private final class InlinePreviewUIState: ObservableObject {
     @Published var activeRate: Float = 1.0
     @Published var resetTrigger: Int = 0
     @Published var osdText: String?
+    @Published var unsupportedReason: String?
     private var hideTask: Task<Void, Never>?
 
     func showOSD(_ msg: String) {
@@ -29,16 +30,36 @@ struct InlinePreviewMediaPlayerBox: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            InlineAVPlayerRepresentable(
-                url: url,
-                resetTrigger: ui.resetTrigger,
-                onRateChanged: { ui.activeRate = $0 },
-                onOSD: { ui.showOSD($0) }
-            )
-            .clipShape(RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
+            if let reason = ui.unsupportedReason {
+                VStack(spacing: 8) {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(url.lastPathComponent)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    Text(reason)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.08), in: RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
+            } else {
+                InlineAVPlayerRepresentable(
+                    url: url,
+                    resetTrigger: ui.resetTrigger,
+                    onRateChanged: { ui.activeRate = $0 },
+                    onOSD: { ui.showOSD($0) },
+                    onUnsupported: { ui.unsupportedReason = $0 }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: LiquidRadii.control, style: .continuous))
+            }
 
             VStack(spacing: 6) {
-                if PlayerRateHelper.isNonUnit(ui.activeRate) {
+                if ui.unsupportedReason == nil, PlayerRateHelper.isNonUnit(ui.activeRate) {
                     HStack {
                         Spacer()
                         PlayerResetSpeedPill(rateText: PlayerRateHelper.format(ui.activeRate), compact: true) {
@@ -65,6 +86,7 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
     var resetTrigger: Int = 0
     var onRateChanged: ((Float) -> Void)? = nil
     var onOSD: ((String) -> Void)? = nil
+    var onUnsupported: ((String?) -> Void)? = nil
 
     @MainActor
     final class Coordinator {
@@ -73,9 +95,11 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
         var lastResetTrigger: Int = 0
         var preferredRate: Float = 1.0
         var loadTask: Task<Void, Never>?
+        var playbackSession: VideoPlaybackSessionHandle?
         var cancellables = Set<AnyCancellable>()
         var onRateChanged: ((Float) -> Void)?
         var onOSD: ((String) -> Void)?
+        var onUnsupported: ((String?) -> Void)?
         weak var boundView: InteractiveAVPlayerView?
 
         func load(url: URL, resetTrigger: Int, into view: InteractiveAVPlayerView) {
@@ -91,7 +115,9 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
             currentURL = url
             preferredRate = 1.0
             onRateChanged?(1.0)
+            onUnsupported?(nil)
             loadTask?.cancel()
+            playbackSession?.invalidate(); playbackSession = nil
             cancellables.removeAll()
             view.player?.pause()
             view.player?.replaceCurrentItem(with: nil)
@@ -99,14 +125,13 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
             loadTask = Task { [weak self, weak view] in
                 let resolved = await VideoPlaybackCompat.preparePlayback(for: url, allowFFmpegRemux: false)
                 guard !Task.isCancelled, let self, let view, self.currentURL == url else {
-                    if case .ready(_, _, let temp) = resolved, let temp {
-                        try? FileManager.default.removeItem(at: temp)
-                    }
+                    if case .ready(_, _, let session) = resolved { session?.invalidate() }
                     return
                 }
-                let activePlayer: AVPlayer
                 switch resolved {
-                case .ready(let item, _, _):
+                case .ready(let item, _, let session):
+                    self.playbackSession = session
+                    let activePlayer: AVPlayer
                     if let existing = view.player {
                         existing.replaceCurrentItem(with: item)
                         activePlayer = existing
@@ -115,15 +140,14 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
                         view.player = created
                         activePlayer = created
                     }
+                    activePlayer.automaticallyWaitsToMinimizeStalling = false
+                    self.observeRate(on: activePlayer)
+                    PreviewPlaybackRegistry.shared.register(token: self.registryToken, player: activePlayer)
+                    if PreviewPlaybackRegistry.shared.pauseEpoch != epochAtStart {
+                        activePlayer.pause()
+                    }
                 case .unsupported:
-                    let created = AVPlayer(url: url)
-                    view.player = created
-                    activePlayer = created
-                }
-                self.observeRate(on: activePlayer)
-                PreviewPlaybackRegistry.shared.register(token: self.registryToken, player: activePlayer)
-                if PreviewPlaybackRegistry.shared.pauseEpoch != epochAtStart {
-                    activePlayer.pause()
+                    self.onUnsupported?("点击「独立窗口播放」流式快封播放")
                 }
             }
         }
@@ -218,6 +242,7 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
         view.videoGravity = .resizeAspect
         context.coordinator.onRateChanged = onRateChanged
         context.coordinator.onOSD = onOSD
+        context.coordinator.onUnsupported = onUnsupported
         view.onCommand = { [weak coord = context.coordinator] cmd in coord?.handleCommand(cmd) ?? false }
         context.coordinator.load(url: url, resetTrigger: resetTrigger, into: view)
         return view
@@ -226,12 +251,14 @@ struct InlineAVPlayerRepresentable: NSViewRepresentable {
     func updateNSView(_ nsView: InteractiveAVPlayerView, context: Context) {
         context.coordinator.onRateChanged = onRateChanged
         context.coordinator.onOSD = onOSD
+        context.coordinator.onUnsupported = onUnsupported
         context.coordinator.load(url: url, resetTrigger: resetTrigger, into: nsView)
     }
 
     static func dismantleNSView(_ nsView: InteractiveAVPlayerView, coordinator: Coordinator) {
         PreviewPlaybackRegistry.shared.unregister(token: coordinator.registryToken)
         coordinator.loadTask?.cancel(); coordinator.loadTask = nil
+        coordinator.playbackSession?.invalidate(); coordinator.playbackSession = nil
         coordinator.cancellables.removeAll()
         nsView.cleanupKeyMonitor()
         nsView.player?.pause()

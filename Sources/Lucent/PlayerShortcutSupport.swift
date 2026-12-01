@@ -119,18 +119,57 @@ enum PlayerRateHelper {
 final class InteractiveAVPlayerView: AVPlayerView {
     var capturesAllWindowKeys: Bool = false
     var onMouseActivity: (() -> Void)?
+    var onMouseExitedWindow: (() -> Void)?
+    var onDropHighlight: ((Bool) -> Void)?
+    var onDropMediaURLs: (([URL]) -> Void)?
     var onCommand: ((PlayerKeyboardCommand) -> Bool)?
 
     private var tracker: NSTrackingArea?
     nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var mouseMonitor: Any?
+    private var lastActivityDispatchTime: TimeInterval = 0
+    private var lastTrafficVisible: Bool?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window == nil ? cleanupKeyMonitor() : installKeyMonitorIfNeeded()
+        if capturesAllWindowKeys && window != nil {
+            registerForDraggedTypes([.fileURL])
+        } else {
+            unregisterDraggedTypes()
+        }
+        if window == nil {
+            lastTrafficVisible = nil
+            cleanupKeyMonitor()
+        } else {
+            installKeyMonitorIfNeeded()
+        }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard capturesAllWindowKeys,
+              !MediaDropExtractor.extractURLs(from: sender, allowedKinds: MediaDropExtractor.videoAndAudioKinds).isEmpty else {
+            return []
+        }
+        onDropHighlight?(true)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDropHighlight?(false)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onDropHighlight?(false)
+        guard capturesAllWindowKeys else { return false }
+        let urls = MediaDropExtractor.extractURLs(from: sender, allowedKinds: MediaDropExtractor.videoAndAudioKinds)
+        guard !urls.isEmpty else { return false }
+        onDropMediaURLs?(urls)
+        return true
     }
 
     deinit {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
     }
 
     override func updateTrackingAreas() {
@@ -173,17 +212,49 @@ final class InteractiveAVPlayerView: AVPlayerView {
     }
 
     func cleanupKeyMonitor() {
+        setTrafficLightsVisible(true)
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+    }
+
+    func setTrafficLightsVisible(_ visible: Bool) {
+        guard capturesAllWindowKeys, lastTrafficVisible != visible, let win = window else { return }
+        lastTrafficVisible = visible
+        let alpha: CGFloat = visible ? 1.0 : 0.0
+        for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let btn = win.standardWindowButton(kind) else { continue }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = visible ? 0.16 : 0.26; btn.animator().alphaValue = alpha
+            }
+        }
     }
 
     private func installKeyMonitorIfNeeded() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            return self.interceptWindowKeyDown(event) ? nil : event
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return self.interceptWindowKeyDown(event) ? nil : event
+            }
+        }
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseEntered, .mouseExited]) { [weak self] event in
+                guard let self, let targetWin = self.window, event.window === targetWin else { return event }
+                if event.type == .mouseExited {
+                    if !targetWin.frame.contains(NSEvent.mouseLocation) { self.onMouseExitedWindow?() }
+                } else {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - self.lastActivityDispatchTime >= 0.12 {
+                        self.lastActivityDispatchTime = now; self.onMouseActivity?()
+                    }
+                }
+                return event
+            }
         }
     }
 
@@ -210,51 +281,5 @@ final class InteractiveAVPlayerView: AVPlayerView {
               let onCommand else { return false }
         onMouseActivity?()
         return onCommand(cmd)
-    }
-}
-
-struct PlayerResetSpeedPill: View {
-    let rateText: String
-    var compact: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: compact ? 4 : 5) {
-                Image(systemName: "arrow.counterclockwise.circle.fill")
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                    .foregroundStyle(.cyan)
-                Text(compact
-                     ? L10n.pick("\(rateText) · 还原 1×", "\(rateText) · Reset 1×")
-                     : L10n.pick("当前 \(rateText) · 还原 1.0× (R)", "Speed \(rateText) · Reset 1.0× (R)"))
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 4.5 : 6)
-            .background(Color.black.opacity(0.76), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.cyan.opacity(0.68), lineWidth: 1.0) }
-            .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
-        }
-        .buttonStyle(.plain)
-        .help(L10n.pick("点击一键恢复 1.0× 正常倍速（快捷键 R / Z / 1）", "Click to restore 1.0× normal playback speed (R / Z / 1)"))
-    }
-}
-
-struct PlayerOSDToastView: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 6.5)
-            .background(Color.black.opacity(0.72), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8) }
-            .allowsHitTesting(false)
     }
 }
